@@ -1,7 +1,7 @@
 # kira-pairs v0.1 implementation plan
 
 Reference behaviour: pairtools 1.1.3 (source inspected, installed as an oracle
-for differential tests). Target toolchain: Rust 1.98.0, edition 2024, stable only.
+for differential tests). Target toolchain: Rust 1.100.0, edition 2024, stable only.
 
 ## Guiding decisions
 

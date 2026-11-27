@@ -29,7 +29,7 @@ Implemented in v0.1: `sort`, `flip`, `dedup`, `stats`, `select`, `bin`,
 
 ## Installation
 
-Requires Rust 1.98.0 or newer (edition 2024, stable toolchain).
+Requires Rust 1.100.0 or newer (edition 2024, stable toolchain).
 
 ```bash
 git clone https://github.com/ARyaskov/kira-pairs

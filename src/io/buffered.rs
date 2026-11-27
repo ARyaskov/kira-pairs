@@ -146,7 +146,7 @@ pub fn lines(block: &[u8]) -> impl Iterator<Item = &[u8]> + '_ {
     memchr::memchr_iter(b'\n', block).map(move |p| {
         let line = &block[start..p];
         start = p + 1;
-        line.strip_suffix(b"\r").unwrap_or(line)
+        line.trim_suffix(b"\r")
     })
 }
 

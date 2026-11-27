@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.98.0", "stable"]
+        toolchain: ["1.100.0", "stable"]
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain
@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain
-        run: rustup toolchain install 1.98.0 --profile minimal && rustup override set 1.98.0
+        run: rustup toolchain install 1.100.0 --profile minimal && rustup override set 1.100.0
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
         with:

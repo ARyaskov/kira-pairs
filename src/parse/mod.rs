@@ -530,7 +530,7 @@ impl HicParser {
                 location: Location::default(),
             })?;
         let buf = self.sam_writer.get_ref();
-        let text = buf.strip_suffix(b"\n").unwrap_or(buf);
+        let text = buf.as_slice().trim_suffix(b"\n");
         if self.cfg.drop_seq {
             let mut field = 0;
             for b in text {

@@ -206,7 +206,7 @@ fn read_header(reader: &mut dyn Read, name: &str) -> Result<(Vec<String>, Vec<u8
 }
 
 fn decode_line(line: &[u8], name: &str, lineno: u64) -> Result<String> {
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let line = line.trim_suffix(b"\r");
     String::from_utf8(line.to_vec()).map_err(|_| KiraError::Header {
         message: "header line is not valid UTF-8".into(),
         location: Location::file(name).at_line(lineno),

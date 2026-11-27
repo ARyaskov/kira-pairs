@@ -77,12 +77,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.104"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -464,19 +458,16 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 name = "kira-pairs"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "criterion",
  "crossbeam-channel",
  "flate2",
  "libc",
- "libdeflater",
  "log",
  "lz4_flex",
  "memchr",
  "noodles-bam",
  "noodles-bgzf",
- "noodles-core 0.19.0",
  "noodles-sam",
  "proptest",
  "rayon",
@@ -552,24 +543,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
-name = "libdeflate-sys"
-version = "1.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6949d73714ba8c32d2757405b89c94e427f64f078a4041debe07e1b8e9e850e9"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "libdeflater"
-version = "1.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b72b274104f747cb65358c918e38c6cd4a69937937a36c8ad3cfd516c9c471e"
-dependencies = [
- "libdeflate-sys",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -606,7 +579,7 @@ dependencies = [
  "indexmap",
  "memchr",
  "noodles-bgzf",
- "noodles-core 0.20.0",
+ "noodles-core",
  "noodles-csi",
  "noodles-sam",
 ]
@@ -621,15 +594,6 @@ dependencies = [
  "crossbeam-channel",
  "rayon",
  "zlib-rs",
-]
-
-[[package]]
-name = "noodles-core"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53e1e8a419dbba0e4000b0e60830b124138c7f2277ad556463506f1a81d32d17"
-dependencies = [
- "bstr",
 ]
 
 [[package]]
@@ -651,7 +615,7 @@ dependencies = [
  "bstr",
  "indexmap",
  "noodles-bgzf",
- "noodles-core 0.20.0",
+ "noodles-core",
 ]
 
 [[package]]
@@ -666,7 +630,7 @@ dependencies = [
  "lexical-core",
  "memchr",
  "noodles-bgzf",
- "noodles-core 0.20.0",
+ "noodles-core",
  "noodles-csi",
 ]
 

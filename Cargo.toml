@@ -2,7 +2,7 @@
 name = "kira-pairs"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 license = "MIT"
 description = "High-performance, memory-bounded implementation of the core pairtools Hi-C .pairs workflow"
 repository = "https://github.com/ARyaskov/kira-pairs"
@@ -20,7 +20,6 @@ name = "kira-pairs"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 crossbeam-channel = "0.5"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
@@ -29,7 +28,6 @@ lz4_flex = { version = "0.14", default-features = false, features = ["std", "fra
 memchr = "2.8"
 noodles-bam = "0.95"
 noodles-bgzf = "0.51"
-noodles-core = "0.19"
 noodles-sam = "0.90"
 rayon = "1.12"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
@@ -48,12 +46,8 @@ proptest = "1.11"
 
 [features]
 default = []
-# Optional native libdeflate backend for BGZF/gzip blocks (faster, needs a C toolchain).
-libdeflate = ["dep:libdeflater"]
-
-[dependencies.libdeflater]
-version = "1.26"
-optional = true
+# Reserved for a future native BGZF codec.
+libdeflate = []
 
 [[bench]]
 name = "parse"
