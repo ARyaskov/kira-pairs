@@ -146,7 +146,8 @@ impl Filter {
         let ast = parse(src)?;
         let mut types = default_types();
         for (c, t) in type_cast {
-            types.insert(c.clone(), *t);
+            let name = cols.index_by_name(c).map_or(c, |i| &cols.names()[i]);
+            types.insert(name.clone(), *t);
         }
         let mut max_col = 0usize;
         let expr = compile(&ast, cols, &types, &mut max_col)?;
@@ -177,12 +178,15 @@ fn compile(
         Ast::Float(f) => Expr::Float(*f),
         Ast::Str(s) => Expr::Str(s.as_bytes().to_vec()),
         Ast::Bool(b) => Expr::Bool(*b),
-        Ast::Name(n) => match cols.names().iter().position(|c| c == n) {
+        Ast::Name(n) => match cols.index_by_name(n) {
             Some(i) => {
                 *max_col = (*max_col).max(i);
                 Expr::Column(
                     i,
-                    types.get(n).copied().unwrap_or(ColumnType::Str),
+                    types
+                        .get(&cols.names()[i])
+                        .copied()
+                        .unwrap_or(ColumnType::Str),
                     n.clone(),
                 )
             }

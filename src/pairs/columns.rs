@@ -3,6 +3,14 @@
 use crate::error::{KiraError, Location, Result};
 use crate::pairs::header::STANDARD_COLUMNS;
 
+fn canonical_name(name: &str) -> &str {
+    match name {
+        "chr1" => "chrom1",
+        "chr2" => "chrom2",
+        _ => name,
+    }
+}
+
 /// Resolved indices of the standard columns plus a name → index table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnMap {
@@ -49,11 +57,30 @@ impl ColumnMap {
                 location: Location::default(),
             })
         };
+        let chrom = |standard: &str| {
+            let mut matches = names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| canonical_name(name) == standard);
+            let index = matches
+                .next()
+                .map(|(i, _)| i)
+                .ok_or_else(|| KiraError::MissingColumn {
+                    column: standard.to_string(),
+                    location: Location::default(),
+                })?;
+            if matches.next().is_some() {
+                return Err(KiraError::header(format!(
+                    "ambiguous chromosome column {standard}"
+                )));
+            }
+            Ok(index)
+        };
         let map = Self {
             readid: req("readID")?,
-            chrom1: req("chrom1")?,
+            chrom1: chrom("chrom1")?,
             pos1: req("pos1")?,
-            chrom2: req("chrom2")?,
+            chrom2: chrom("chrom2")?,
             pos2: req("pos2")?,
             strand1: req("strand1")?,
             strand2: req("strand2")?,
@@ -107,12 +134,18 @@ impl ColumnMap {
         self.names.is_empty()
     }
 
-    /// Index of a column by name or 0-based numeric string.
+    /// Index of a column by name or 0-based numeric string. The `chr1` and
+    /// `chr2` aliases resolve to the corresponding chromosome columns.
     pub fn index_of(&self, name: &str) -> Option<usize> {
         if let Ok(i) = name.parse::<usize>() {
             return Some(i);
         }
-        self.names.iter().position(|c| c == name)
+        self.index_by_name(name)
+    }
+
+    pub(crate) fn index_by_name(&self, name: &str) -> Option<usize> {
+        let name = canonical_name(name);
+        self.names.iter().position(|c| canonical_name(c) == name)
     }
 
     /// Index of a column or an error naming it.
@@ -130,12 +163,9 @@ impl ColumnMap {
             .iter()
             .enumerate()
             .filter_map(|(i, n)| {
-                let stem = n.strip_suffix('1')?;
+                let stem = canonical_name(n).strip_suffix('1')?;
                 let partner = format!("{stem}2");
-                self.names
-                    .iter()
-                    .position(|c| *c == partner)
-                    .map(|j| (i, j))
+                self.index_by_name(&partner).map(|j| (i, j))
             })
             .collect()
     }

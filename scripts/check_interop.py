@@ -25,7 +25,7 @@ def check_pairs_and_pixels(kira, root):
     header = (
         "## pairs format v1.0\n#sorted: none\n#shape: upper triangle\n"
         "#chromsize: chr1 105\n#chromsize: chr2 105\n#chromsize: chr10 205\n"
-        "#columns: readID chrom1 pos1 chrom2 pos2 strand1 strand2 pair_type\n"
+        "#columns: readID chr1 pos1 chr2 pos2 strand1 strand2 pair_type\n"
     )
     rows = [
         "b\tchr2\t105\tchr10\t1\t+\t-\tUU",
@@ -39,6 +39,7 @@ def check_pairs_and_pixels(kira, root):
         lines = text.read().splitlines()
     assert [line for line in lines if line.startswith("#sorted:")] == ["#sorted: chr1-chr2-pos1-pos2"]
     assert [line.split("\t")[0] for line in lines if not line.startswith("#")] == ["d", "a", "c", "b"]
+    assert "#columns: readID chr1 pos1 chr2 pos2 strand1 strand2 pair_type" in lines
     pypairix.build_index(str(pairs), "pairs")
     assert Path(f"{pairs}.px2").is_file()
     index = pypairix.open(str(pairs))

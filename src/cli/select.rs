@@ -54,15 +54,18 @@ pub fn run(a: SelectArgs, ctx: &Context) -> Result<()> {
     // Column removal.
     let mut scheme: Option<Vec<usize>> = None;
     if let Some(rc) = &a.remove_columns {
-        let remove: Vec<&str> = rc
+        let remove: std::collections::HashSet<usize> = rc
             .split(',')
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter_map(|name| cols.index_by_name(name))
             .collect();
-        for c in &remove {
-            if crate::pairs::header::STANDARD_COLUMNS.contains(c) {
+        for &required in &crate::pairs::header::STANDARD_COLUMNS {
+            if cols
+                .index_by_name(required)
+                .is_some_and(|i| remove.contains(&i))
+            {
                 log::warn!(
-                    "removing required {c} column for .pairs format; output is not .pairs anymore"
+                    "removing required {required} column for .pairs format; output is not .pairs anymore"
                 );
             }
         }
@@ -70,7 +73,7 @@ pub fn run(a: SelectArgs, ctx: &Context) -> Result<()> {
             .names()
             .iter()
             .enumerate()
-            .filter(|(_, n)| !remove.contains(&n.as_str()))
+            .filter(|(i, _)| !remove.contains(i))
             .map(|(i, n)| (i, n.clone()))
             .collect();
         if keep.len() == cols.len() {

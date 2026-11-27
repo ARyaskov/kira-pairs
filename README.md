@@ -62,6 +62,9 @@ dependencies.
 `-` (or an omitted path) means stdin/stdout; compression of stdin is detected
 from its magic bytes. stdout is data only; diagnostics go to stderr.
 
+The `.pairs` reader accepts either `chrom1`/`chrom2` or the 4DN
+`chr1`/`chr2` column names and preserves the input spelling in the header.
+
 ## Quick start
 
 ```bash
