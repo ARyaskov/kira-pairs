@@ -663,7 +663,14 @@ where
             break;
         }
         n += 1;
-        let qname = spare.name().map_or(&[][..], |name| name.as_ref());
+        let qname = spare
+            .name()
+            .map(|name| name.as_ref())
+            .filter(|name: &&[u8]| !name.is_empty() && *name != b"*")
+            .ok_or_else(|| KiraError::Alignment {
+                message: format!("missing QNAME in {format} record {n}"),
+                location: Location::file(name).at_line(n),
+            })?;
         if group.is_empty() || qname != current {
             if !group.is_empty() {
                 parser.parse_group(&current, &mut group, &mut sink, stats.as_deref_mut())?;
