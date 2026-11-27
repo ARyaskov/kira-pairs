@@ -264,6 +264,10 @@ impl Deduper {
         let idx = self.base + self.pending.len() as u64;
         if self.is_unmapped(key) {
             self.metrics.unmapped += 1;
+            if self.cfg.clustering == Clustering::Transitive {
+                // Preserve the shared row index while an earlier cluster is pending.
+                self.uf.push(idx, key.pos1, self.block_id);
+            }
             self.append_pending(key, line, Some(Outcome::Unmapped));
             return self.drain(false, sink);
         }
@@ -285,11 +289,13 @@ impl Deduper {
 
         let sig = self.signature(key, line);
         let extra = self.extra_values(line);
-        self.uf.push(idx, key.pos1, self.block_id);
+        let greedy = self.cfg.clustering == Clustering::Greedy;
+        if !greedy {
+            self.uf.push(idx, key.pos1, self.block_id);
+        }
 
         // Find neighbours in the window.
         let mut first_parent: Option<(u64, usize)> = None;
-        let greedy = self.cfg.clustering == Clustering::Greedy;
         let mut neighbors = std::mem::take(&mut self.neighbors);
         self.window.candidates(key.pos2, sig, &mut neighbors);
         for n in &neighbors {

@@ -443,6 +443,35 @@ fn dedup_groups_crossing_buffer_and_chunk_boundaries() {
 }
 
 #[test]
+fn dedup_keeps_row_indices_across_partially_mapped_pairs() {
+    let dir = tempfile::tempdir().unwrap();
+    let dups = dir.path().join("dups.pairs");
+    let unmapped = dir.path().join("unmapped.pairs");
+    let input = b"first\tchr1\t100\tchr1\t200\t+\t-\tUU\npartial\tchr2\t100\t!\t0\t+\t-\tNU\nparent\tchr2\t100\tchr2\t200\t+\t-\tUU\nduplicate\tchr2\t101\tchr2\t201\t+\t-\tUU\n";
+    let output = run(
+        &[
+            "dedup",
+            "--keep-parent-id",
+            "--output-dups",
+            dups.to_str().unwrap(),
+            "--output-unmapped",
+            unmapped.to_str().unwrap(),
+        ],
+        Some(input),
+    );
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        b"first\tchr1\t100\tchr1\t200\t+\t-\tUU\nparent\tchr2\t100\tchr2\t200\t+\t-\tUU\n"
+    );
+    assert_eq!(
+        std::fs::read(dups).unwrap(),
+        b"duplicate\tchr2\t101\tchr2\t201\t+\t-\tDD\tparent\n"
+    );
+    assert!(std::fs::read(unmapped).unwrap().starts_with(b"partial\t"));
+}
+
+#[test]
 fn dedup_rejects_unsorted_input() {
     let data = b"## pairs format v1.0.0\n#columns: readID chrom1 pos1 chrom2 pos2 strand1 strand2 pair_type\nr1\tchr1\t100\tchr1\t200\t+\t-\tUU\nr2\tchr1\t50\tchr1\t200\t+\t-\tUU\n";
     let o = run(&["dedup"], Some(data));
