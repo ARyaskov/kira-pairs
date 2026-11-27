@@ -145,13 +145,25 @@ pub fn consume_sorted<F>(
     stream: &mut crate::sort::external::SortedStream,
     dedup_cfg: DedupConfig,
     dict: &ChromDict,
+    outputs: F,
+    binner: Option<&mut Binner>,
+) -> Result<crate::dedup::DedupMetrics>
+where
+    F: FnMut(Emitted<'_>) -> Result<()>,
+{
+    consume_sorted_with_deduper(stream, Deduper::new(dedup_cfg, dict), outputs, binner)
+}
+
+/// Run the sorted stage with a caller-configured deduper.
+pub fn consume_sorted_with_deduper<F>(
+    stream: &mut crate::sort::external::SortedStream,
+    mut deduper: Deduper,
     mut outputs: F,
     mut binner: Option<&mut Binner>,
 ) -> Result<crate::dedup::DedupMetrics>
 where
     F: FnMut(Emitted<'_>) -> Result<()>,
 {
-    let mut deduper = Deduper::new(dedup_cfg, dict);
     let mut sink = |e: Emitted<'_>| {
         if let Some(b) = binner.as_deref_mut()
             && e.outcome == Outcome::Unique

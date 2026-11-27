@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use crossbeam_channel::{Receiver, bounded};
+use crossbeam_channel::{Receiver, Sender, bounded};
 
 use crate::chroms::ChromDict;
 use crate::error::{KiraError, Result};
@@ -17,6 +17,7 @@ use crate::sort::key::ParsedChunk;
 /// Yields parsed chunks in input order while parsing in parallel.
 pub struct OrderedParser {
     rx: Receiver<(u64, ParsedChunk)>,
+    credits: Option<Sender<()>>,
     pending: BTreeMap<u64, ParsedChunk>,
     next: u64,
     error: Arc<Mutex<Option<KiraError>>>,
@@ -49,6 +50,11 @@ impl OrderedParser {
         let depth = depth.max(1);
         let (block_tx, block_rx) = bounded(depth);
         let (out_tx, out_rx) = bounded(depth);
+        let limit = threads + 2 * depth;
+        let (credit_tx, credit_rx) = bounded(limit);
+        for _ in 0..limit {
+            credit_tx.try_send(()).expect("credit channel has capacity");
+        }
         let error = Arc::new(Mutex::new(None));
         let bytes_read = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut handles = Vec::new();
@@ -56,7 +62,7 @@ impl OrderedParser {
         let err_r = Arc::clone(&error);
         let bytes_r = Arc::clone(&bytes_read);
         handles.push(std::thread::spawn(move || {
-            loop {
+            while credit_rx.recv().is_ok() {
                 match body.next_block() {
                     Ok(Some(b)) => {
                         bytes_r.store(body.bytes_read(), std::sync::atomic::Ordering::Relaxed);
@@ -106,6 +112,7 @@ impl OrderedParser {
         drop(out_tx);
         Self {
             rx: out_rx,
+            credits: Some(credit_tx),
             pending: BTreeMap::new(),
             next: 0,
             error,
@@ -129,6 +136,10 @@ impl OrderedParser {
         loop {
             if let Some(c) = self.pending.remove(&self.next) {
                 self.next += 1;
+                if let Some(credits) = &self.credits {
+                    // The permit covers the block until it can be yielded in order.
+                    let _ = credits.try_send(());
+                }
                 return Ok(Some(c));
             }
             if self.done {
@@ -153,6 +164,7 @@ impl Drop for OrderedParser {
     fn drop(&mut self) {
         let (_tx, rx) = bounded(0);
         self.rx = rx;
+        self.credits.take();
         for h in self.threads.drain(..) {
             let _ = h.join();
         }

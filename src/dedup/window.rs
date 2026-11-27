@@ -48,6 +48,8 @@ pub struct Window {
     buckets: HashMap<u64, Vec<u64>>,
     indexed: bool,
     stale: usize,
+    first_slot: u64,
+    payload_bytes: usize,
 }
 
 impl Window {
@@ -60,6 +62,8 @@ impl Window {
             buckets: HashMap::new(),
             indexed: false,
             stale: 0,
+            first_slot: 0,
+            payload_bytes: 0,
         }
     }
 
@@ -85,6 +89,8 @@ impl Window {
         self.buckets.clear();
         self.indexed = false;
         self.stale = 0;
+        self.first_slot = 0;
+        self.payload_bytes = 0;
     }
 
     /// Drop records with `pos1 < cur - radius`.
@@ -92,7 +98,9 @@ impl Window {
         let min = cur_pos1.saturating_sub(self.radius);
         while let Some(front) = self.entries.front() {
             if front.pos1 < min {
+                self.payload_bytes -= Self::payload(front);
                 self.entries.pop_front();
+                self.first_slot += 1;
                 self.stale += 1;
             } else {
                 break;
@@ -107,7 +115,9 @@ impl Window {
 
     /// Add a record.
     pub fn insert(&mut self, entry: Entry) {
-        let (pos2, idx) = (entry.pos2, entry.idx);
+        let pos2 = entry.pos2;
+        let idx = self.first_slot + self.entries.len() as u64;
+        self.payload_bytes += Self::payload(&entry);
         self.entries.push_back(entry);
         if self.indexed {
             self.buckets.entry(pos2 / self.cell).or_default().push(idx);
@@ -118,14 +128,29 @@ impl Window {
 
     fn build_index(&mut self) {
         self.buckets.clear();
-        for e in &self.entries {
+        for (slot, e) in self.entries.iter().enumerate() {
             self.buckets
                 .entry(e.pos2 / self.cell)
                 .or_default()
-                .push(e.idx);
+                .push(self.first_slot + slot as u64);
         }
         self.indexed = true;
         self.stale = 0;
+    }
+
+    fn payload(entry: &Entry) -> usize {
+        entry.extra.as_ref().map_or(0, |x| x.len()) + entry.readid.as_ref().map_or(0, |x| x.len())
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<Entry>()
+            + self.payload_bytes
+            + self.buckets.capacity() * (size_of::<(u64, Vec<u64>)>() + 1)
+            + if self.indexed {
+                (self.entries.len() + self.stale) * 4 * size_of::<u64>()
+            } else {
+                0
+            }
     }
 
     /// Collect candidates with matching signature and `|pos2 - pos2'| <= radius`,
@@ -153,7 +178,7 @@ impl Window {
             self.build_index();
         }
         let b = pos2 / self.cell;
-        let front = self.entries.front().map(|e| e.idx).unwrap_or(0);
+        let front = self.first_slot;
         for bucket in b.saturating_sub(1)..=b.saturating_add(1) {
             let Some(list) = self.buckets.get_mut(&bucket) else {
                 continue;

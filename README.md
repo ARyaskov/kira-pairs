@@ -175,16 +175,22 @@ read; they are not a public storage format and may change between versions.
 
 ## Memory behaviour
 
-`--memory` is a budget, not a hint. It is split into a record budget (sort
-runs, bin tables), channel buffers, compression buffers and merge read-ahead;
+`--memory` sets working budgets for buffered data. It is split into a record
+budget, channel buffers, compression buffers and merge read-ahead;
 the sorter sizes its runs so that at most two runs are resident (one being
 filled, one being sorted/written), and input block sizes and channel depths
 shrink with the budget. Measured on a 1.8 GB input with 16 threads
 (`docs/BENCHMARKS.md`): peak RSS 396 MB at `--memory 512M`, 703 MB at 1G,
 1.4 GB at 2G, 2.6 GB at 4G. Below 512M a fixed per-thread overhead of
 roughly 250 MB dominates (470 MB at 256M); use fewer threads for tiny
-budgets. Run counts and bytes written to `--tmpdir` are reported by
-`--metrics`. The minimum accepted budget is 64M.
+budgets. This does not cap process RSS, which includes worker stacks, allocator
+overhead and individual unusually large records. Ordered parsing limits
+outstanding blocks through the point when they can be emitted. Binning uses
+bounded batches of temporary files during its merge. Deduplication reports
+`dedup_peak_state_bytes` and stops with a memory error when its estimated
+state exceeds its stage budget, preserving exact clustering and output order.
+Run counts and bytes written to `--tmpdir` are reported by `--metrics`.
+The minimum accepted budget is 64M.
 
 ## Reproducibility
 

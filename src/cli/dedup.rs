@@ -383,7 +383,7 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         readid_col: cols.readid,
         input_name: name,
     };
-    let mut deduper = Deduper::new(cfg, &dict);
+    let mut deduper = Deduper::new(cfg, &dict).with_memory_limit(res.budget.records);
     let cols = Arc::new(cols);
     let mut parser = OrderedParser::with_depth(
         body,
@@ -427,6 +427,7 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         metrics.set("records_read", dm.records);
         metrics.set("records_unmapped", dm.unmapped);
         metrics.set("duplicates", dm.duplicates);
+        metrics.set("dedup_peak_state_bytes", dm.peak_state_bytes);
         metrics.set("bytes_read", bytes_read);
         metrics.set("peak_pending_records", dm.peak_pending);
         metrics.set("peak_window_records", dm.peak_window);

@@ -81,6 +81,14 @@ impl UnionFind {
         self.size[self.slot(root)]
     }
 
+    pub(super) fn allocated_bytes(&self) -> usize {
+        (self.parent.capacity()
+            + self.last_pos1.capacity()
+            + self.block.capacity()
+            + self.size.capacity())
+            * size_of::<u64>()
+    }
+
     /// Forget all elements below `new_base` (they must all be emitted and no
     /// remaining element may point at them).
     pub fn truncate_before(&mut self, new_base: u64) {

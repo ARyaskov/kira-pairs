@@ -123,7 +123,12 @@ impl Binner {
             }
         }
         let temp = Arc::new(TempManager::new(cfg.tmpdir.as_deref(), "kira-pairs-bin")?);
-        let per_res = (cfg.memory_bytes / cfg.resolutions.len() as u64).max(8 << 20);
+        let per_res = cfg.memory_bytes / cfg.resolutions.len() as u64;
+        if per_res < 128 * 1024 {
+            return Err(KiraError::Memory(
+                "bin needs at least 128 KiB per resolution".into(),
+            ));
+        }
         let layouts: Vec<BinLayout> = cfg
             .resolutions
             .iter()

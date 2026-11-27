@@ -120,6 +120,8 @@ pub struct DedupMetrics {
     pub peak_pending: u64,
     /// Largest positional window size.
     pub peak_window: u64,
+    /// Estimated peak bytes held by the deduplication stage.
+    pub peak_state_bytes: u64,
 }
 
 #[derive(Debug)]
@@ -147,6 +149,8 @@ pub struct Deduper {
     metrics: DedupMetrics,
     ends: Vec<u32>,
     neighbors: Vec<Neighbor>,
+    memory_limit: Option<u64>,
+    parent_bytes: usize,
 }
 
 impl Deduper {
@@ -169,7 +173,38 @@ impl Deduper {
             metrics: DedupMetrics::default(),
             ends: Vec::with_capacity(32),
             neighbors: Vec::with_capacity(16),
+            memory_limit: None,
+            parent_bytes: 0,
         }
+    }
+
+    /// Limit estimated buffered state without changing clustering semantics.
+    pub fn with_memory_limit(mut self, bytes: u64) -> Self {
+        self.memory_limit = Some(bytes);
+        self
+    }
+
+    fn check_memory(&mut self) -> Result<()> {
+        let bytes = (self.arena.capacity()
+            + self.pending.capacity() * size_of::<Pending>()
+            + self.uf.allocated_bytes()
+            + self.window.estimated_bytes()
+            + self.neighbors.capacity() * size_of::<Neighbor>()
+            + self.ends.capacity() * size_of::<u32>()
+            + self.seen_blocks.capacity() * (size_of::<(u32, u32)>() + 1)
+            + self.parent_names.capacity() * (size_of::<(u64, Vec<u8>, u64)>() + 1)
+            + self.parent_bytes) as u64;
+        self.metrics.peak_state_bytes = self.metrics.peak_state_bytes.max(bytes);
+        if let Some(limit) = self.memory_limit
+            && bytes > limit
+        {
+            return Err(KiraError::Memory(format!(
+                "dedup state reached {} (stage budget {}); increase --memory",
+                crate::memory::format_size(bytes),
+                crate::memory::format_size(limit)
+            )));
+        }
+        Ok(())
     }
 
     /// Update the unmapped id if the dictionary learned it after creation.
@@ -269,7 +304,8 @@ impl Deduper {
                 self.uf.push(idx, key.pos1, self.block_id);
             }
             self.append_pending(key, line, Some(Outcome::Unmapped));
-            return self.drain(false, sink);
+            self.drain(false, sink)?;
+            return self.check_memory();
         }
         let block = (key.chrom1, key.chrom2);
         if block != self.block {
@@ -353,7 +389,8 @@ impl Deduper {
         });
         self.metrics.peak_window = self.metrics.peak_window.max(self.window.len() as u64);
         self.append_pending(key, line, final_outcome);
-        self.drain(false, sink)
+        self.drain(false, sink)?;
+        self.check_memory()
     }
 
     fn not_sorted(&self, lineno: u64, what: &str) -> KiraError {
@@ -401,6 +438,7 @@ impl Deduper {
                         if self.cfg.keep_parent_id && self.uf.size(root) > 1 {
                             let line = self.pending_line(idx).to_vec();
                             let name = self.readid_of(&line);
+                            self.parent_bytes += name.capacity();
                             self.parent_names
                                 .insert(root, (name, self.uf.size(root) - 1));
                         }
@@ -412,6 +450,7 @@ impl Deduper {
                                     let n = name.clone();
                                     *remaining -= 1;
                                     if *remaining == 0 {
+                                        self.parent_bytes -= name.capacity();
                                         self.parent_names.remove(&root);
                                     }
                                     n

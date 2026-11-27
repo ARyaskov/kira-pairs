@@ -15,11 +15,11 @@ use crate::cli::dedup::{DedupDestinations, DedupOutputs};
 use crate::cli::output::OutputPlan;
 use crate::cli::parse::ParseOpts;
 use crate::cli::{BinFormatArg, ClusteringArg, MethodArg, ResourceOpts};
-use crate::dedup::{Clustering, DedupConfig, Method};
+use crate::dedup::{Clustering, DedupConfig, Deduper, Method};
 use crate::error::{KiraError, Result};
 use crate::metrics::Metrics;
 use crate::parse::{HicParser, open_alignments};
-use crate::pipeline::{bin_config, consume_sorted, parse_and_sort};
+use crate::pipeline::{bin_config, consume_sorted_with_deduper, parse_and_sort};
 use crate::sort::external::SortConfig;
 use crate::stats::{DistBins, StatsAccumulator, StatsFormat};
 
@@ -202,10 +202,9 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
         input_name: name.clone(),
     };
     let t1 = Instant::now();
-    let dm = consume_sorted(
+    let dm = consume_sorted_with_deduper(
         &mut stream,
-        dedup_cfg,
-        &dict,
+        Deduper::new(dedup_cfg, &dict).with_memory_limit(res.budget.records / 4),
         |e| outputs.handle(e),
         binner.as_mut(),
     )?;
@@ -247,6 +246,7 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
         metrics.set("alignments_read", pm.alignments_read);
         metrics.set("records_read", pm.pairs_parsed);
         metrics.set("duplicates", pm.duplicates);
+        metrics.set("dedup_peak_state_bytes", dm.peak_state_bytes);
         metrics.set_f("parse_seconds", pm.parse_seconds);
         metrics.set_f("sort_run_seconds", pm.sort.run_seconds);
         metrics.set("number_of_runs", pm.sort.runs);
