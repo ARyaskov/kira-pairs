@@ -226,6 +226,16 @@ def main():
         run([a.pairtools, "parse", "-c", cs, bam, "--drop-sam", "--output-stats", s.path("pt.parse.stats"), "-o", os.devnull])
         run([a.kira, "parse", "-c", cs, bam, "--drop-sam", "--output-stats", s.path("k.parse.stats"), "-o", os.devnull])
         s.check_stats("parse --output-stats", s.path("pt.parse.stats"), s.path("k.parse.stats"))
+        # Verify the embedded markings after the external pairsam decoder.
+        run([a.kira, "process", "-c", cs, bam, "--output-dups", s.path("k.duplicates.pairsam")])
+        run([a.pairtools, "split", s.path("k.duplicates.pairsam"), "--output-sam", s.path("pt.duplicates.sam")])
+        with open(s.path("pt.duplicates.sam"), "rb") as source:
+            duplicate_sam = [line.rstrip(b"\n").split(b"\t") for line in source if not line.startswith(b"@")]
+        s.report(
+            "pairtools split restores flagged duplicate alignments",
+            bool(duplicate_sam) and all(int(fields[1]) & 0x400 and b"Yt:Z:DD" in fields[11:] for fields in duplicate_sam),
+            "missing duplicate flags or Yt:Z:DD tags in the restored SAM",
+        )
         # fused process vs pairtools chain
         run(f"{a.pairtools} parse -c {cs} {bam} --drop-sam | {a.pairtools} sort | {a.pairtools} dedup -o {s.path('pt.proc.pairs')} --output-dups {s.path('pt.proc.dups')} --output-stats {s.path('pt.proc.stats')}")
         run([a.kira, "process", bam, "-c", cs, "--drop-sam", "--output-pairs", s.path("k.proc.pairs"), "--output-dups", s.path("k.proc.dups"), "--output-stats", s.path("k.proc.stats"), "--output-bins", s.path("k.proc.bins"), "--resolution", "100000"])

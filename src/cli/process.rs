@@ -164,6 +164,7 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
         parent_only_on_dups: dedup_cfg.clustering == Clustering::Greedy,
         readid_col: cols.readid,
         pair_type_col: cols.pair_type,
+        sam_cols: [cols.index_of("sam1"), cols.index_of("sam2")],
         stats,
         scratch: Vec::with_capacity(256),
     };

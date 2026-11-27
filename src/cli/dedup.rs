@@ -9,7 +9,7 @@ use clap::Args;
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
 use crate::cli::output::OutputPlan;
 use crate::cli::{BackendArg, ClusteringArg, MethodArg, ResourceOpts};
-use crate::dedup::{Clustering, DedupConfig, Deduper, Emitted, Method, Outcome, mark_dd};
+use crate::dedup::{Clustering, DedupConfig, Deduper, Emitted, Method, Outcome, mark_pairsam_dup};
 use crate::error::{KiraError, Result};
 use crate::metrics::{Metrics, Progress};
 use crate::pairs::parallel::OrderedParser;
@@ -135,6 +135,8 @@ pub struct DedupOutputs {
     pub readid_col: usize,
     /// Pair type column (for `DD` marking).
     pub pair_type_col: Option<usize>,
+    /// Embedded SAM column for each side, when present.
+    pub sam_cols: [Option<usize>; 2],
     /// Statistics accumulator.
     pub stats: Option<StatsAccumulator>,
     /// Scratch buffer for rewritten lines.
@@ -277,7 +279,7 @@ impl DedupOutputs {
                 if let Some(w) = writer {
                     let scratch = &mut self.scratch;
                     if self.mark_dups {
-                        mark_dd(e.line, self.pair_type_col, scratch);
+                        mark_pairsam_dup(e.line, self.pair_type_col, self.sam_cols, scratch)?;
                     } else {
                         scratch.clear();
                         scratch.extend_from_slice(e.line);
@@ -397,6 +399,7 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         parent_only_on_dups: cfg.clustering == Clustering::Greedy,
         readid_col: cols.readid,
         pair_type_col: cols.pair_type,
+        sam_cols: [cols.index_of("sam1"), cols.index_of("sam2")],
         stats,
         scratch: Vec::with_capacity(256),
     };

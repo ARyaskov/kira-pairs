@@ -26,7 +26,7 @@ headers after removing each tool's own `@PG` provenance record.
 | dedup transitive clustering (scipy/sklearn backends) | exact (see note 1) | adversarial |
 | dedup greedy clustering (cython backend)   | exact for classification; parent ids correct in kira-pairs, wrong in pairtools (note 2) | adversarial |
 | dedup `--keep-parent-id`                   | exact (transitive)  | goldens |
-| dedup `--mark-dups/--no-mark-dups`         | exact  | compare script |
+| dedup `--mark-dups/--no-mark-dups`         | exact for pair type and embedded SAM flags and tags | CLI test and `pairtools split` |
 | dedup `--output-dups`, `--output-unmapped` (incl. shared streams) | exact | goldens, compare script |
 | dedup `--extra-col-pair`                   | equality on both columns (note 3) | unit test |
 | dedup `--output-stats`                     | exact (note 4) | goldens |

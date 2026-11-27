@@ -140,6 +140,8 @@ Common options on every command:
 | `pairtools parse \| sort \| dedup` | `kira-pairs process`                          |
 | `cooler cload pairs`     | `kira-pairs bin` + `cooler load -f coo` (or `-f bg2`)   |
 
+For `.pairsam` output, duplicate marking sets SAM FLAG `0x400` and updates existing `Yt:Z` tags to `DD`.
+
 Option names follow pairtools where the option exists (`--max-mismatch`,
 `--method`, `--keep-parent-id`, `--extra-col-pair`, `--walks-policy`,
 `--add-columns`, `--drop-sam`, `-c/--chroms-path`, `--output-dups`, ...).
@@ -217,8 +219,7 @@ output carries no timestamps.
   (complex walks), `parse2`, `--add-columns mismatches`,
   `--readid-transform` and `--output-parsed-alignments` are not implemented
   and are rejected with an error. CRAM input is not supported.
-* `stats --filter`, by-tile duplicate stats and pairsam-specific SAM-flag
-  marking of duplicates are not implemented.
+* `stats --filter` and by-tile duplicate stats are not implemented.
 * `sort --extra-col` compares extra columns lexicographically only.
 * `dedup` is exact (no chunking), so on very large inputs it finds the few
   duplicate chains that pairtools' 10 000-row chunking misses (6 of 1.47 M on

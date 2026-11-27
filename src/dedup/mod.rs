@@ -538,6 +538,68 @@ pub fn mark_dd(line: &[u8], pair_type_col: Option<usize>, out: &mut Vec<u8>) {
     out.extend_from_slice(&line[end..]);
 }
 
+/// Mark a duplicate in the pair type and in the embedded SAM alignments.
+pub fn mark_pairsam_dup(
+    line: &[u8],
+    pair_type_col: Option<usize>,
+    sam_cols: [Option<usize>; 2],
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    if sam_cols == [None, None] {
+        mark_dd(line, pair_type_col, out);
+        return Ok(());
+    }
+    out.clear();
+    for (i, value) in line.split(|&b| b == b'\t').enumerate() {
+        if i > 0 {
+            out.push(b'\t');
+        }
+        if pair_type_col == Some(i) {
+            out.extend_from_slice(b"DD");
+        } else if sam_cols.contains(&Some(i)) {
+            mark_sam_column_dup(value, out)?;
+        } else {
+            out.extend_from_slice(value);
+        }
+    }
+    Ok(())
+}
+
+fn mark_sam_column_dup(mut column: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    use crate::parse::{INTER_SAM_SEP, SAM_SEP};
+    use crate::util::int::{parse_u64, write_u64};
+    let separator = memchr::memmem::Finder::new(INTER_SAM_SEP);
+    loop {
+        let end = separator.find(column);
+        let alignment = &column[..end.unwrap_or(column.len())];
+        for (i, value) in alignment.split(|&b| b == SAM_SEP).enumerate() {
+            if i > 0 {
+                out.push(SAM_SEP);
+            }
+            if i == 1 {
+                let flag = parse_u64(value)
+                    .and_then(|n| u16::try_from(n).ok())
+                    .ok_or_else(|| {
+                        KiraError::format(
+                            "invalid FLAG in embedded SAM record",
+                            Location::default(),
+                        )
+                    })?;
+                write_u64(out, u64::from(flag | 0x400));
+            } else if i >= 11 && value.starts_with(b"Yt:Z:") {
+                out.extend_from_slice(b"Yt:Z:DD");
+            } else {
+                out.extend_from_slice(value);
+            }
+        }
+        let Some(end) = end else {
+            return Ok(());
+        };
+        out.extend_from_slice(INTER_SAM_SEP);
+        column = &column[end + INTER_SAM_SEP.len()..];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
