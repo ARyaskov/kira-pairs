@@ -231,6 +231,9 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
         metrics.set_f("parse_seconds", pm.parse_seconds);
         metrics.set_f("sort_run_seconds", pm.sort.run_seconds);
         metrics.set("number_of_runs", pm.sort.runs);
+        metrics.set("merge_passes", pm.sort.merge_passes);
+        metrics.set("merge_group_limit", pm.sort.merge_group_limit as u64);
+        metrics.set("merge_open_run_limit", pm.sort.merge_open_run_limit as u64);
         metrics.set("temporary_bytes_written", pm.sort.temp_bytes);
         metrics.set("peak_records_buffered", pm.sort.peak_records_buffered);
         metrics.set_f("merge_dedup_seconds", pm.dedup_seconds);

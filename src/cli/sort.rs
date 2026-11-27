@@ -117,6 +117,8 @@ pub fn run(a: SortArgs, ctx: &Context) -> Result<()> {
         metrics.set_f("merge_seconds", t1.elapsed().as_secs_f64());
         metrics.set_f("merge_pass_seconds", sm.merge_pass_seconds);
         metrics.set("merge_passes", sm.merge_passes);
+        metrics.set("merge_group_limit", sm.merge_group_limit as u64);
+        metrics.set("merge_open_run_limit", sm.merge_open_run_limit as u64);
         metrics.set("number_of_runs", sm.runs);
         metrics.set("temporary_bytes_written", sm.temp_bytes);
         metrics.set("peak_records_buffered", sm.peak_records_buffered);

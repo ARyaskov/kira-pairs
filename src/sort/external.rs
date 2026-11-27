@@ -20,7 +20,9 @@ use crate::pairs::columns::ColumnMap;
 use crate::pairs::record::{PairKey, parse_line};
 use crate::sort::key::{ParsedChunk, SortEntry, SortKeyContext};
 use crate::sort::merge::{MemorySource, Merger, RunSource, Source};
-use crate::sort::run::{BlockEncoder, DEFAULT_RUN_BLOCK, RunReader, RunWriter, compress_payload};
+use crate::sort::run::{
+    BlockEncoder, DEFAULT_RUN_BLOCK, RUN_IO_BUFFER_BYTES, RunReader, RunWriter, compress_payload,
+};
 
 /// Sorter configuration.
 #[derive(Debug, Clone)]
@@ -77,8 +79,44 @@ pub struct SortMetrics {
     pub merge_pass_seconds: f64,
     /// Number of intermediate merge passes.
     pub merge_passes: u64,
+    /// Maximum number of concurrent merge groups admitted in a pass.
+    pub merge_group_limit: usize,
+    /// Maximum number of run files reserved across an entire merge pass.
+    pub merge_open_run_limit: usize,
     /// Largest number of records buffered in memory at once.
     pub peak_records_buffered: u64,
+}
+
+const MAX_OPEN_MERGE_RUN_FILES: usize = 64;
+
+struct MergeSchedule {
+    fan_in: usize,
+    max_groups: usize,
+}
+
+impl MergeSchedule {
+    fn new(cfg: &SortConfig) -> Result<Self> {
+        // A reader can hold the old block, the compressed payload and its
+        // replacement. A writer can hold two raw blocks and one encoded block.
+        let buffer = (cfg.run_block_size as u64)
+            .saturating_mul(3)
+            .saturating_add(RUN_IO_BUFFER_BYTES as u64 + 64 * 1024);
+        let by_memory = cfg.budget.merge / buffer;
+        if by_memory < 3 {
+            return Err(KiraError::Memory(
+                "merge budget cannot hold two run readers and one writer".into(),
+            ));
+        }
+        let max_inputs = cfg.max_fan_in.clamp(2, MAX_OPEN_MERGE_RUN_FILES - 1);
+        let fan_in = (by_memory - 1).min(max_inputs as u64) as usize;
+        let files_per_group = fan_in + 1;
+        let max_groups = cfg
+            .threads
+            .max(1)
+            .min((by_memory / files_per_group as u64).min(usize::MAX as u64) as usize)
+            .min(MAX_OPEN_MERGE_RUN_FILES / files_per_group);
+        Ok(Self { fan_in, max_groups })
+    }
 }
 
 struct Shared {
@@ -357,6 +395,8 @@ impl ExternalSorter {
             run_seconds: run_out.run_seconds,
             merge_pass_seconds: 0.0,
             merge_passes: 0,
+            merge_group_limit: 0,
+            merge_open_run_limit: 0,
             peak_records_buffered: self.shared.peak_buffered.load(Ordering::Relaxed),
         };
 
@@ -377,7 +417,9 @@ impl ExternalSorter {
         }
 
         let temp = run_out.temp.clone();
-        let fan_in = self.fan_in();
+        let schedule = MergeSchedule::new(&self.cfg)?;
+        let fan_in = schedule.fan_in;
+        let mut merge_pool = None;
         let mut paths = run_out.paths;
         let mut mem_source = Some(memory);
         // Intermediate passes while too many runs remain.
@@ -397,33 +439,58 @@ impl ExternalSorter {
                 metrics.temp_bytes += bytes;
                 paths.push(path);
             }
-            let groups: Vec<Vec<PathBuf>> = paths.chunks(fan_in).map(|g| g.to_vec()).collect();
+            let groups = paths.len().div_ceil(fan_in);
+            let active_limit = groups.min(schedule.max_groups);
+            metrics.merge_group_limit = metrics.merge_group_limit.max(active_limit);
+            metrics.merge_open_run_limit = metrics
+                .merge_open_run_limit
+                .max(active_limit * (fan_in + 1));
             log::info!(
-                "intermediate merge pass: {} runs -> {} runs (fan-in {fan_in})",
+                "intermediate merge pass: {} runs -> {groups} runs (fan-in {fan_in}, up to {active_limit} concurrent groups)",
                 paths.len(),
-                groups.len()
             );
             let cfg = &self.cfg;
             let ctx_ref = &ctx;
-            let new_paths: Vec<Result<(PathBuf, u64)>> = groups
-                .into_par_iter()
-                .map(|group| {
-                    let out_path = temp_ref.next_path("merge");
-                    let mut sources = Vec::with_capacity(group.len());
-                    for p in &group {
-                        sources.push(Source::File(RunReader::open(p)?));
-                    }
-                    let mut merger = Merger::new(sources, ctx_ref.clone());
-                    let bytes = write_merger_to_run(&mut merger, &out_path, cfg)?;
-                    for p in &group {
-                        temp_ref.remove(p);
-                    }
-                    Ok((out_path, bytes))
-                })
-                .collect();
+            let merge_group = |group: &[PathBuf]| {
+                let out_path = temp_ref.next_path("merge");
+                let sources = group
+                    .iter()
+                    .map(|p| RunReader::open(p).map(Source::File))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut merger = Merger::new(sources, ctx_ref.clone());
+                let bytes = write_merger_to_run(&mut merger, &out_path, cfg)?;
+                drop(merger);
+                for p in group {
+                    temp_ref.remove(p);
+                }
+                Ok::<_, KiraError>((out_path, bytes))
+            };
+            let new_paths = if active_limit > 1 {
+                if merge_pool.is_none() {
+                    merge_pool = Some(
+                        rayon::ThreadPoolBuilder::new()
+                            .num_threads(active_limit)
+                            .build()
+                            .map_err(|e| KiraError::IoPlain(std::io::Error::other(e)))?,
+                    );
+                }
+                merge_pool
+                    .as_ref()
+                    .expect("merge pool just created")
+                    .install(|| {
+                        paths
+                            .par_chunks(fan_in)
+                            .map(merge_group)
+                            .collect::<Result<Vec<_>>>()
+                    })?
+            } else {
+                paths
+                    .chunks(fan_in)
+                    .map(merge_group)
+                    .collect::<Result<Vec<_>>>()?
+            };
             paths = Vec::new();
-            for r in new_paths {
-                let (p, bytes) = r?;
+            for (p, bytes) in new_paths {
                 temp_ref.add_bytes(bytes);
                 metrics.temp_bytes += bytes;
                 paths.push(p);
@@ -431,6 +498,8 @@ impl ExternalSorter {
             metrics.merge_passes += 1;
             metrics.merge_pass_seconds += t1.elapsed().as_secs_f64();
         }
+        metrics.merge_open_run_limit = metrics.merge_open_run_limit.max(paths.len());
+        metrics.merge_group_limit = metrics.merge_group_limit.max(1);
         let mut sources: Vec<Source> = Vec::with_capacity(paths.len() + 1);
         for p in &paths {
             sources.push(Source::File(RunReader::open(p)?));
@@ -449,12 +518,6 @@ impl ExternalSorter {
             },
             metrics,
         ))
-    }
-
-    fn fan_in(&self) -> usize {
-        let per_source = (self.cfg.run_block_size * 2 + 64 * 1024) as u64;
-        let by_memory = (self.cfg.budget.merge / per_source) as usize;
-        by_memory.clamp(2, self.cfg.max_fan_in.max(2))
     }
 }
 

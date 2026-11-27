@@ -28,6 +28,7 @@ const FLAG_LZ4: u32 = 1;
 pub const KEY_BYTES: usize = 48;
 /// Default raw block size for runs.
 pub const DEFAULT_RUN_BLOCK: usize = 1 << 20;
+pub(super) const RUN_IO_BUFFER_BYTES: usize = 1 << 20;
 
 /// Serialise a key into 48 little-endian bytes.
 #[inline]
@@ -151,7 +152,7 @@ impl RunWriter {
     /// Create a run file.
     pub fn create(path: &Path, compress: bool) -> Result<Self> {
         let f = File::create(path).map_err(|e| KiraError::io(path, e))?;
-        let mut out = BufWriter::with_capacity(1 << 20, f);
+        let mut out = BufWriter::with_capacity(RUN_IO_BUFFER_BYTES, f);
         let mut header = Vec::with_capacity(24);
         header.extend_from_slice(MAGIC);
         header.extend_from_slice(&VERSION.to_le_bytes());
@@ -234,7 +235,7 @@ impl RunReader {
     /// Open a run file and position on the first record.
     pub fn open(path: &Path) -> Result<Self> {
         let f = File::open(path).map_err(|e| KiraError::io(path, e))?;
-        let mut inp = BufReader::with_capacity(1 << 20, f);
+        let mut inp = BufReader::with_capacity(RUN_IO_BUFFER_BYTES, f);
         let mut hdr = [0u8; 24];
         inp.read_exact(&mut hdr).map_err(|e| KiraError::RunFile {
             path: path.to_path_buf(),

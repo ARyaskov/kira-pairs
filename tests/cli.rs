@@ -184,7 +184,7 @@ fn sort_external_runs_and_thread_counts_are_deterministic() {
     ok(&[
         "generate",
         "--records",
-        "400000",
+        "850000",
         "--seed",
         "3",
         "--chromosomes",
@@ -193,26 +193,46 @@ fn sort_external_runs_and_thread_counts_are_deterministic() {
         data.to_str().unwrap(),
     ]);
     let reference = ok(&["sort", data.to_str().unwrap(), "--threads", "1"]);
-    // Tiny memory budget with a tiny fan-in forces several runs and an
-    // intermediate merge pass.
-    for threads in ["2", "8"] {
-        let out = ok(&[
-            "sort",
-            data.to_str().unwrap(),
-            "--threads",
-            threads,
-            "--memory",
-            "64M",
-            "--max-fan-in",
-            "2",
-            "--tmpdir",
-            dir.path().to_str().unwrap(),
-        ]);
-        assert_eq!(out, reference, "threads={threads}");
+    // Compare sequential and parallel intermediate passes against the same
+    // in-memory result. Three file slots are needed per group at fan-in 2.
+    for (threads, memory, groups) in [("1", "64M", 1), ("8", "128M", 2)] {
+        let out = run(
+            &[
+                "sort",
+                data.to_str().unwrap(),
+                "--threads",
+                threads,
+                "--memory",
+                memory,
+                "--max-fan-in",
+                "2",
+                "--metrics",
+                "--tmpdir",
+                dir.path().to_str().unwrap(),
+            ],
+            None,
+        );
+        assert_eq!(out.status, 0, "{}", out.stderr);
+        assert_eq!(out.stdout, reference, "threads={threads}");
+        let metric = |key| {
+            out.stderr
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .find(|(name, _)| *name == key)
+                .unwrap_or_else(|| panic!("missing metric {key}: {}", out.stderr))
+                .1
+                .parse::<usize>()
+                .unwrap()
+        };
+        assert!(metric("merge_passes") >= 2, "{}", out.stderr);
+        assert_eq!(metric("merge_group_limit"), groups);
+        assert_eq!(metric("merge_open_run_limit"), groups * 3);
     }
-    // Sorted order and stability: equal keys keep input order.
-    let (_, body) = normalise(&reference);
-    assert_eq!(body.len(), 400_000);
+    let rows = reference
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty() && line[0] != b'#')
+        .count();
+    assert_eq!(rows, 850_000);
     // No temp files left behind.
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
