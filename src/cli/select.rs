@@ -81,6 +81,7 @@ pub fn run(a: SelectArgs, ctx: &Context) -> Result<()> {
         }
     }
     let mut condition = a.condition.trim().to_string();
+    let mut selected_header = None;
     if let Some(p) = &a.chrom_subset {
         let cs = crate::chroms::ChromSizes::from_path(p).or_else(|_| {
             // Accept a plain list of names too.
@@ -95,7 +96,9 @@ pub fn run(a: SelectArgs, ctx: &Context) -> Result<()> {
             Ok::<_, KiraError>(cs)
         })?;
         let names: Vec<String> = cs.names().to_vec();
-        header.subset_chromosomes(&names);
+        let mut subset_header = header.clone();
+        subset_header.subset_chromosomes(&names);
+        selected_header = Some(subset_header);
         let list = names
             .iter()
             .map(|n| format!("\"{}\"", n.replace('"', "\\\"")))
@@ -123,7 +126,7 @@ pub fn run(a: SelectArgs, ctx: &Context) -> Result<()> {
         .transpose()?;
     plan.prepare()?;
     let mut writer = res.open_writer(plan.path(main))?;
-    writer.write_header(&header)?;
+    writer.write_header(selected_header.as_ref().unwrap_or(&header))?;
     let mut rest = match additional {
         Some(id) => {
             let mut w = res.open_writer(plan.path(id))?;
