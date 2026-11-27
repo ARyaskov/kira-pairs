@@ -93,6 +93,16 @@ samtools view -b -T hg38.fa input.cram \
   | kira-pairs parse -c hg38.chrom.sizes -o contacts.pairs.gz
 ```
 
+For complex walks, use pairtools to extract contacts before native sorting
+and deduplication. Flip the contacts for deduplication and retain their walk
+indices if downstream analysis needs them:
+
+```bash
+pairtools parse2 --flip --drop-sam --add-pair-index -c hg38.chrom.sizes input.bam \
+  | kira-pairs sort \
+  | kira-pairs dedup -o walks.nodups.pairs.gz
+```
+
 ## Commands
 
 ```

@@ -42,7 +42,7 @@ headers after removing each tool's own `@PG` provenance record.
 | select `--output-rest`, `--chrom-subset`, `--remove-columns`, `--type-cast` | implemented | tests |
 | bin                                        | kira-pairs extension (Cooler bin numbering, COO/BG2) | exact bin and pixel round-trips via `scripts/check_interop.py` |
 | parse `--walks-policy 5unique/5any/3unique/3any/mask` | exact | goldens, compare script |
-| parse `--walks-policy all`, `parse2`       | not implemented (error) | — |
+| complex walks                              | `pairtools parse2 --flip` feeds native sort/dedup; native `parse2` and `parse --walks-policy all` are unavailable | differential test with soft clipping and supplementary alignments |
 | parse `--min-mapq`, `--max-molecule-size`, `--max-inter-align-gap`, `--report-alignment-end`, `--no-flip` | exact | compare script |
 | parse pairsam output (`sam1`/`sam2`)       | exact  | `hic.parse.pairsam` |
 | parse `--drop-sam`, `--drop-readid`, `--add-pair-index`, `--assembly` | exact | compare script |

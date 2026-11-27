@@ -247,6 +247,28 @@ def main():
         s.check_pairs("kira parse|sort -> pairtools dedup", s.path("pt.proc.pairs"), s.path("x1.pairs"))
         run(f"{a.pairtools} parse -c {cs} {bam} --drop-sam | {a.kira} sort | {a.kira} dedup -o {s.path('x2.pairs')}")
         s.check_pairs("pairtools parse -> kira sort|dedup", s.path("pt.proc.pairs"), s.path("x2.pairs"))
+        # Complex walks stay with parse2, then go through native sort/dedup.
+        walks = s.path("parse2.pairs")
+        run([a.pairtools, "parse2", "-c", cs, bam, "--flip", "--drop-sam", "--add-pair-index", "-o", walks])
+        _, walk_rows = read_pairs(walks)
+        split_walks = {}
+        for row in walk_rows:
+            fields = row.rstrip(b"\n").split(b"\t")
+            if fields[0] in (b"read00003:SOFT", b"read00004:CHIM3"):
+                split_walks.setdefault(fields[0], []).append(tuple(fields[-2:]))
+        s.report(
+            "parse2 produces indexed soft-clip and supplementary walks",
+            split_walks == {
+                b"read00003:SOFT": [(b"1", b"R1"), (b"2", b"R1-2"), (b"3", b"R2")],
+                b"read00004:CHIM3": [(b"1", b"R1"), (b"2", b"R1"), (b"3", b"R1-2")],
+            },
+            "walk labels differ from the expected fixture",
+        )
+        for tool, label in ((a.pairtools, "pt"), (a.kira, "k")):
+            sorted_walks = s.path(f"{label}.walks.sorted.pairs")
+            run([tool, "sort", walks, "-o", sorted_walks])
+            run([tool, "dedup", sorted_walks, "-o", s.path(f"{label}.walks.dedup.pairs")])
+        s.check_pairs("pairtools parse2 -> kira sort|dedup", s.path("pt.walks.dedup.pairs"), s.path("k.walks.dedup.pairs"))
     finally:
         if a.keep:
             print("kept", tmp)
