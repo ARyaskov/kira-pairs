@@ -829,6 +829,67 @@ fn process_matches_parse_sort_dedup() {
 }
 
 #[test]
+fn output_plans_reject_collisions_and_preserve_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("preserve.pairs");
+    std::fs::write(&output, b"original").unwrap();
+    let alias = dir.path().join("./preserve.pairs");
+    let chroms = fixture("hic.chrom.sizes");
+    let result = run(
+        &[
+            "process",
+            "missing-input.bam",
+            "-c",
+            chroms.to_str().unwrap(),
+            "--output-pairs",
+            output.to_str().unwrap(),
+            "--output-stats",
+            alias.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_ne!(result.status, 0);
+    assert!(
+        result.stderr.contains("target the same destination"),
+        "{}",
+        result.stderr
+    );
+    let result = run(
+        &["dedup", "-o", output.to_str().unwrap()],
+        Some(b"bad\trow\n"),
+    );
+    assert_ne!(result.status, 0);
+    assert_eq!(std::fs::read(&output).unwrap(), b"original");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn process_shares_stdout_for_pairs_and_duplicates() {
+    let bam = fixture("hic.bam");
+    let chroms = fixture("hic.chrom.sizes");
+    let result = ok(&[
+        "process",
+        bam.to_str().unwrap(),
+        "-c",
+        chroms.to_str().unwrap(),
+        "--drop-sam",
+        "--output-pairs",
+        "-",
+        "--output-dups",
+        "-",
+        "--keep-parent-id",
+    ]);
+    let text = std::str::from_utf8(&result).unwrap();
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with("#columns:")).count(),
+        1
+    );
+    let body: Vec<_> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    assert!(body.iter().any(|l| l.split('\t').nth(7) == Some("DD")));
+    assert!(body.iter().all(|l| l.split('\t').count() == 9));
+}
+
+#[test]
 fn malformed_input_gives_clear_errors() {
     let bad_pos = b"## pairs format v1.0.0\n#columns: readID chrom1 pos1 chrom2 pos2 strand1 strand2 pair_type\nr1\tchr1\t12x\tchr1\t200\t+\t-\tUU\n";
     let o = run(&["sort"], Some(bad_pos));

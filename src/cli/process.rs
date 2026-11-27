@@ -9,9 +9,10 @@ use clap::Args;
 
 use crate::binning::Binner;
 use crate::chroms::ChromSizes;
-use crate::cli::bin::{write_bins, write_table};
+use crate::cli::bin::{resolve_paths, write_bins, write_table};
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
-use crate::cli::dedup::{DedupOutputs, Route};
+use crate::cli::dedup::{DedupDestinations, DedupOutputs};
+use crate::cli::output::OutputPlan;
 use crate::cli::parse::ParseOpts;
 use crate::cli::{BinFormatArg, ClusteringArg, MethodArg, ResourceOpts};
 use crate::dedup::{Clustering, DedupConfig, Method};
@@ -84,14 +85,57 @@ pub struct ProcessArgs {
 pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
     let res = Resources::from_opts(&a.res)?;
     let mut metrics = Metrics::start();
-    if a.output_pairs.is_none() && a.output_stats.is_none() && a.output_bins.is_empty() {
+    let mut plan = OutputPlan::default();
+    let main = a
+        .output_pairs
+        .as_ref()
+        .map(|_| plan.add("--output-pairs", stdio_path(&a.output_pairs), &[]))
+        .transpose()?;
+    let mut share: Vec<_> = main.into_iter().collect();
+    let dups = a
+        .output_dups
+        .as_ref()
+        .map(|_| plan.add("--output-dups", stdio_path(&a.output_dups), &share))
+        .transpose()?;
+    share.extend(dups);
+    let unmapped = a
+        .output_unmapped
+        .as_ref()
+        .map(|_| plan.add("--output-unmapped", stdio_path(&a.output_unmapped), &share))
+        .transpose()?;
+    let destinations = DedupDestinations {
+        main,
+        dups,
+        unmapped,
+    };
+    let stat_id = a
+        .output_stats
+        .as_ref()
+        .map(|_| plan.add("--output-stats", stdio_path(&a.output_stats), &[]))
+        .transpose()?;
+    if a.output_bins.is_empty() && !a.output_bin_table.is_empty() {
+        return Err(KiraError::arg("--output-bin-table requires --output-bins"));
+    }
+    if !a.output_bins.is_empty() && (a.resolution.is_empty() || a.resolution.contains(&0)) {
         return Err(KiraError::arg(
-            "nothing to do: give --output-pairs, --output-stats and/or --output-bins",
+            "--output-bins requires positive --resolution values",
         ));
     }
-    if !a.output_bins.is_empty() && a.resolution.is_empty() {
-        return Err(KiraError::arg("--output-bins requires --resolution"));
+    let mut register_bins = |paths: &[PathBuf], label| {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        resolve_paths(paths, &a.resolution, label)?
+            .iter()
+            .map(|p| plan.add(label, p.as_deref(), &[]))
+            .collect::<Result<Vec<_>>>()
+    };
+    let output_ids = register_bins(&a.output_bins, "--output-bins")?;
+    let bin_ids = register_bins(&a.output_bin_table, "--output-bin-table")?;
+    if share.is_empty() && unmapped.is_none() && stat_id.is_none() && output_ids.is_empty() {
+        return Err(KiraError::arg("nothing to do: specify at least one output"));
     }
+    plan.prepare()?;
     if a.parse.no_flip {
         log::warn!(
             "--no-flip: pairs are not upper-triangular, duplicate detection may be incomplete"
@@ -114,48 +158,8 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
     let (mut stream, mut pm) = parse_and_sort(source, &mut parser, &name, sort_cfg, None)?;
     // Outputs.
     let mark_dups = !a.no_mark_dups;
-    let out_path = stdio_path(&a.output_pairs);
-    let dups_path = stdio_path(&a.output_dups);
-    let unmapped_path = stdio_path(&a.output_unmapped);
-    let mut dups_header = header.clone();
-    if a.keep_parent_id {
-        dups_header.append_columns(&["parent_readID".to_string()]);
-    }
-    let dups_same = a.output_dups.is_some()
-        && a.output_pairs.is_some()
-        && crate::io::compression::same_output(dups_path, out_path);
-    let main = match &a.output_pairs {
-        Some(_) => {
-            let mut w = res.open_writer(out_path)?;
-            w.write_header(if dups_same { &dups_header } else { &header })?;
-            Some(w)
-        }
-        None => None,
-    };
-    let dups = if a.output_dups.is_none() {
-        Route::Drop
-    } else if dups_same {
-        Route::Main
-    } else {
-        let mut w = res.open_writer(dups_path)?;
-        w.write_header(&dups_header)?;
-        Route::Own(w)
-    };
-    let unmapped = if a.output_unmapped.is_none() {
-        Route::Drop
-    } else if a.output_pairs.is_some()
-        && crate::io::compression::same_output(unmapped_path, out_path)
-    {
-        Route::Main
-    } else if a.output_dups.is_some()
-        && crate::io::compression::same_output(unmapped_path, dups_path)
-    {
-        Route::Dups
-    } else {
-        let mut w = res.open_writer(unmapped_path)?;
-        w.write_header(&header)?;
-        Route::Own(w)
-    };
+    let (main, dups, unmapped) =
+        destinations.open(&plan, &res, &header, a.keep_parent_id, "both")?;
     let stats = a.output_stats.as_ref().map(|_| {
         StatsAccumulator::new(DistBins::default(), dict.get(crate::chroms::UNMAPPED_CHROM))
     });
@@ -207,7 +211,7 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
     )?;
     drop(stream);
     let stats = outputs.finish()?;
-    if let (Some(path), Some(s)) = (&a.output_stats, stats) {
+    if let (Some(id), Some(s)) = (stat_id, stats) {
         let fmt = if a.yaml {
             StatsFormat::Yaml
         } else if a.json {
@@ -216,17 +220,11 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
             StatsFormat::Tsv
         };
         let text = crate::stats::format::render(&s.snapshot(&dict), fmt);
-        let mut w = crate::io::compression::open_output(Some(path), res.output_options())?;
+        let mut w = crate::io::compression::open_output(plan.path(id), res.output_options())?;
         w.write_all(text.as_bytes())?;
         w.finish()?;
     }
     if let Some(b) = binner {
-        let outputs_paths = resolve_bin_paths(&a.output_bins, &a.resolution)?;
-        let table_paths = if a.output_bin_table.is_empty() {
-            Vec::new()
-        } else {
-            resolve_bin_paths(&a.output_bin_table, &a.resolution)?
-        };
         let (tables, _bm) = b.finish()?;
         for (i, (layout, mut table)) in tables.into_iter().enumerate() {
             write_table(
@@ -234,14 +232,15 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
                 &layout,
                 &chroms,
                 a.bin_format,
-                outputs_paths[i].as_deref(),
+                plan.path(output_ids[i]),
                 &res,
             )?;
-            if let Some(p) = table_paths.get(i) {
-                write_bins(&layout, &chroms, p.as_deref(), &res)?;
+            if let Some(&id) = bin_ids.get(i) {
+                write_bins(&layout, &chroms, plan.path(id), &res)?;
             }
         }
     }
+    plan.publish()?;
     pm.dedup_seconds = t1.elapsed().as_secs_f64();
     pm.duplicates = dm.duplicates;
     if ctx.metrics {
@@ -259,22 +258,4 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
         metrics.print();
     }
     Ok(())
-}
-
-fn resolve_bin_paths(paths: &[PathBuf], resolutions: &[u64]) -> Result<Vec<Option<PathBuf>>> {
-    if paths.len() == 1 && paths[0].to_string_lossy().contains("{res}") {
-        let t = paths[0].to_string_lossy().to_string();
-        return Ok(resolutions
-            .iter()
-            .map(|r| Some(PathBuf::from(t.replace("{res}", &r.to_string()))))
-            .collect());
-    }
-    if paths.len() != resolutions.len() {
-        return Err(KiraError::arg(format!(
-            "--output-bins: got {} path(s) for {} resolution(s) (use one path per resolution or a `{{res}}` placeholder)",
-            paths.len(),
-            resolutions.len()
-        )));
-    }
-    Ok(paths.iter().map(|p| Some(p.clone())).collect())
 }

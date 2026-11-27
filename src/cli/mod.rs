@@ -5,6 +5,7 @@ pub mod common;
 pub mod dedup;
 pub mod flip;
 pub mod generate;
+mod output;
 pub mod parse;
 pub mod process;
 pub mod select;

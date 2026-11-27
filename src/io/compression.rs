@@ -322,22 +322,48 @@ pub fn open_output(path: Option<&Path>, opts: OutputOptions) -> Result<Box<dyn F
     Ok(w)
 }
 
-/// Open several output paths, sharing a single writer for paths that refer
-/// to the same file (pairtools semantics for `--output-dups -`, etc.).
+/// Compare stream destinations, including aliases of existing files.
 pub fn same_output(a: Option<&Path>, b: Option<&Path>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            let sa = a.as_os_str() == "-";
-            let sb = b.as_os_str() == "-";
-            if sa || sb {
-                return sa && sb;
-            }
-            let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
-            let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
-            ca == cb || (a == b)
-        }
-        _ => false,
+    let stdout = |path: Option<&Path>| {
+        path.is_none_or(|p| {
+            p.as_os_str().is_empty() || p == Path::new("-") || p == Path::new("/dev/stdout")
+        })
+    };
+    if stdout(a) || stdout(b) {
+        return stdout(a) && stdout(b);
     }
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (a.metadata(), b.metadata())
+            && ma.dev() == mb.dev()
+            && ma.ino() == mb.ino()
+        {
+            return true;
+        }
+    }
+    let resolve = |p: &Path| {
+        p.canonicalize()
+            .or_else(|_| {
+                let parent = p
+                    .parent()
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                Ok::<_, io::Error>(
+                    parent
+                        .canonicalize()?
+                        .join(p.file_name().unwrap_or_default()),
+                )
+            })
+            .ok()
+    };
+    resolve(a).is_some_and(|pa| resolve(b).as_ref() == Some(&pa))
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use crate::binning::aggregate::BinTable;
 use crate::binning::{BinConfig, BinLayout, Binner};
 use crate::chroms::ChromSizes;
 use crate::cli::common::{Context, Resources, new_dict, parse_pair_types, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::cli::{BinFormatArg, ResourceOpts};
 use crate::error::{KiraError, Result};
 use crate::metrics::{Metrics, Progress};
@@ -54,7 +55,7 @@ pub struct BinArgs {
     pub res: ResourceOpts,
 }
 
-fn resolve_paths(
+pub(super) fn resolve_paths(
     paths: &[PathBuf],
     resolutions: &[u64],
     what: &str,
@@ -191,6 +192,16 @@ pub fn run(a: BinArgs, ctx: &Context) -> Result<()> {
     } else {
         resolve_paths(&a.bins_out, &a.resolution, "--bins-out")?
     };
+    let mut plan = OutputPlan::default();
+    let output_ids = outputs
+        .iter()
+        .map(|path| plan.add("--output", path.as_deref(), &[]))
+        .collect::<Result<Vec<_>>>()?;
+    let bin_ids = bins_out
+        .iter()
+        .map(|path| plan.add("--bins-out", path.as_deref(), &[]))
+        .collect::<Result<Vec<_>>>()?;
+    plan.prepare()?;
     let reader = PairsReader::open_with_block_size(
         stdio_path(&a.input),
         res.io_threads,
@@ -259,13 +270,14 @@ pub fn run(a: BinArgs, ctx: &Context) -> Result<()> {
             &layout,
             &cs,
             a.format,
-            outputs[i].as_deref(),
+            plan.path(output_ids[i]),
             &res,
         )?;
-        if let Some(b) = bins_out.get(i) {
-            write_bins(&layout, &cs, b.as_deref(), &res)?;
+        if let Some(&id) = bin_ids.get(i) {
+            write_bins(&layout, &cs, plan.path(id), &res)?;
         }
     }
+    plan.publish()?;
     progress.finish(records, bytes_read);
     if ctx.metrics {
         metrics.set("records_read", records);

@@ -7,10 +7,10 @@ use std::time::Instant;
 use clap::Args;
 
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::cli::{BackendArg, ClusteringArg, MethodArg, ResourceOpts};
 use crate::dedup::{Clustering, DedupConfig, Deduper, Emitted, Method, Outcome, mark_dd};
 use crate::error::{KiraError, Result};
-use crate::io::compression::same_output;
 use crate::metrics::{Metrics, Progress};
 use crate::pairs::parallel::OrderedParser;
 use crate::pairs::reader::PairsReader;
@@ -116,6 +116,60 @@ pub enum Route {
     Own(PairsWriter),
 }
 
+pub(super) struct DedupDestinations {
+    pub(super) main: Option<usize>,
+    pub(super) dups: Option<usize>,
+    pub(super) unmapped: Option<usize>,
+}
+
+impl DedupDestinations {
+    pub(super) fn open(
+        &self,
+        plan: &OutputPlan,
+        res: &Resources,
+        header: &crate::pairs::Header,
+        keep_parent: bool,
+        send_header_to: &str,
+    ) -> Result<(Option<PairsWriter>, Route, Route)> {
+        let mut dups_header = header.clone();
+        if keep_parent && !header.is_empty() {
+            dups_header.append_columns(&["parent_readID".to_string()]);
+        }
+        let send_main = matches!(send_header_to, "both" | "dedup");
+        let send_dups = matches!(send_header_to, "both" | "dups");
+        let shared = self.main.is_some() && self.main == self.dups;
+        let open = |id, with_header, header: &crate::pairs::Header| {
+            let mut writer = res.open_writer(plan.path(id))?;
+            if with_header {
+                writer.write_header(header)?;
+            }
+            Ok::<_, KiraError>(writer)
+        };
+        let main = self
+            .main
+            .map(|id| {
+                open(
+                    id,
+                    send_main || (shared && send_dups),
+                    if shared { &dups_header } else { header },
+                )
+            })
+            .transpose()?;
+        let dups = match self.dups {
+            None => Route::Drop,
+            Some(_) if shared => Route::Main,
+            Some(id) => Route::Own(open(id, send_dups, &dups_header)?),
+        };
+        let unmapped = match self.unmapped {
+            None => Route::Drop,
+            Some(id) if self.main == Some(id) => Route::Main,
+            Some(id) if self.dups == Some(id) => Route::Dups,
+            Some(id) => Route::Own(open(id, true, header)?),
+        };
+        Ok((main, dups, unmapped))
+    }
+}
+
 impl DedupOutputs {
     /// Route one emitted record.
     pub fn handle(&mut self, e: Emitted<'_>) -> Result<()> {
@@ -124,7 +178,9 @@ impl DedupOutputs {
                 if let Some(s) = self.stats.as_mut() {
                     s.observe(e.key, None, false);
                 }
-                let line: &[u8] = if self.keep_parent_id && !self.parent_only_on_dups {
+                let has_parent_column = matches!(self.unmapped, Route::Dups)
+                    || (matches!(self.unmapped, Route::Main) && matches!(self.dups, Route::Main));
+                let line: &[u8] = if self.keep_parent_id && has_parent_column {
                     self.scratch.clear();
                     self.scratch.extend_from_slice(e.line);
                     self.scratch.push(b'\t');
@@ -154,15 +210,17 @@ impl DedupOutputs {
                     s.observe(e.key, None, false);
                 }
                 let shared = matches!(self.dups, Route::Main);
-                if self.keep_parent_id && !self.parent_only_on_dups && shared {
+                if self.keep_parent_id && shared {
                     let mut ends = Vec::with_capacity(16);
                     crate::pairs::record::split_fields(e.line, &mut ends);
                     let rec = crate::pairs::record::PairRecordRef::new(e.line, &ends);
                     self.scratch.clear();
                     self.scratch.extend_from_slice(e.line);
                     self.scratch.push(b'\t');
-                    self.scratch
-                        .extend_from_slice(rec.field(self.readid_col).unwrap_or(b""));
+                    if !self.parent_only_on_dups {
+                        self.scratch
+                            .extend_from_slice(rec.field(self.readid_col).unwrap_or(b""));
+                    }
                     if let Some(w) = self.main.as_mut() {
                         w.write_line(&self.scratch)?;
                     }
@@ -255,47 +313,45 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         );
     }
     append_pg(&mut header, "dedup", ctx)?;
-    let mut dups_header = header.clone();
-    if a.keep_parent_id && !dups_header.is_empty() {
-        dups_header.append_columns(&["parent_readID".to_string()]);
-    }
+    let mut plan = OutputPlan::default();
     let out_path = stdio_path(&a.output);
-    let dups_path = stdio_path(&a.output_dups);
-    let unmapped_path = stdio_path(&a.output_unmapped);
-    let dups_same_as_main =
-        a.output_dups.is_some() && (dups_path.is_none() || same_output(dups_path, out_path));
-    if dups_same_as_main {
-        header = dups_header.clone();
+    let main = plan.add("--output", out_path, &[])?;
+    let dups = a
+        .output_dups
+        .as_ref()
+        .map(|_| {
+            plan.add(
+                "--output-dups",
+                stdio_path(&a.output_dups).or(out_path),
+                &[main],
+            )
+        })
+        .transpose()?;
+    let mut share = vec![main];
+    share.extend(dups);
+    let unmapped = a
+        .output_unmapped
+        .as_ref()
+        .map(|_| {
+            plan.add(
+                "--output-unmapped",
+                stdio_path(&a.output_unmapped).or(out_path),
+                &share,
+            )
+        })
+        .transpose()?;
+    let stat_id = a
+        .output_stats
+        .as_ref()
+        .map(|_| plan.add("--output-stats", stdio_path(&a.output_stats), &[]))
+        .transpose()?;
+    plan.prepare()?;
+    let (main, dups, unmapped) = DedupDestinations {
+        main: Some(main),
+        dups,
+        unmapped,
     }
-    let send_main = matches!(a.send_header_to.as_str(), "both" | "dedup");
-    let send_dups = matches!(a.send_header_to.as_str(), "both" | "dups");
-
-    let mut main = res.open_writer(out_path)?;
-    if send_main {
-        main.write_header(&header)?;
-    }
-    let dups = if a.output_dups.is_none() {
-        Route::Drop
-    } else if dups_same_as_main {
-        Route::Main
-    } else {
-        let mut w = res.open_writer(dups_path)?;
-        if send_dups {
-            w.write_header(&dups_header)?;
-        }
-        Route::Own(w)
-    };
-    let unmapped = if a.output_unmapped.is_none() {
-        Route::Drop
-    } else if unmapped_path.is_none() || same_output(unmapped_path, out_path) {
-        Route::Main
-    } else if a.output_dups.is_some() && same_output(unmapped_path, dups_path) {
-        Route::Dups
-    } else {
-        let mut w = res.open_writer(unmapped_path)?;
-        w.write_header(&header)?;
-        Route::Own(w)
-    };
+    .open(&plan, &res, &header, a.keep_parent_id, &a.send_header_to)?;
     let dict = new_dict();
     let stats = a.output_stats.as_ref().map(|_| {
         StatsAccumulator::new(
@@ -304,7 +360,7 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         )
     });
     let mut outputs = DedupOutputs {
-        main: Some(main),
+        main,
         dups,
         unmapped,
         mark_dups,
@@ -352,7 +408,7 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
     let bytes_read = parser.bytes_read();
     drop(parser);
     let stats = outputs.finish()?;
-    if let (Some(path), Some(s)) = (&a.output_stats, stats) {
+    if let (Some(id), Some(s)) = (stat_id, stats) {
         let fmt = if a.yaml {
             StatsFormat::Yaml
         } else if a.json {
@@ -361,13 +417,11 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
             StatsFormat::Tsv
         };
         let text = crate::stats::format::render(&s.snapshot(&dict), fmt);
-        let mut w = crate::io::compression::open_output(
-            stdio_path(&Some(path.clone())),
-            res.output_options(),
-        )?;
+        let mut w = crate::io::compression::open_output(plan.path(id), res.output_options())?;
         std::io::Write::write_all(&mut w, text.as_bytes())?;
         w.finish()?;
     }
+    plan.publish()?;
     progress.finish(records, bytes_read);
     if ctx.metrics {
         metrics.set("records_read", dm.records);
