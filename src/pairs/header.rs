@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use crate::chroms::ChromSizes;
+use crate::chroms::{ChromOrder, ChromSizes};
 use crate::error::{KiraError, Result};
 
 /// Version string written into new headers.
@@ -278,6 +278,46 @@ impl Header {
                 .cloned(),
         );
         self.lines = lines;
+    }
+
+    /// Record the mate ordering applied by flip, retaining input lengths.
+    pub(crate) fn mark_upper_triangle(&mut self, order: &ChromOrder) {
+        if self.is_empty() {
+            return;
+        }
+        let compare = |left: &str, right: &str| {
+            let rank = |name: &str| order.get(name.as_bytes()).unwrap_or(u32::MAX);
+            rank(left).cmp(&rank(right)).then_with(|| left.cmp(right))
+        };
+        fn chromsize_name(line: &str) -> Option<&str> {
+            line.strip_prefix("#chromsize:")?.split_whitespace().next()
+        }
+        let mut sizes: Vec<_> = self
+            .lines
+            .iter()
+            .filter(|line| chromsize_name(line).is_some())
+            .cloned()
+            .collect();
+        sizes.sort_by(|a, b| {
+            compare(
+                chromsize_name(a).unwrap_or_default(),
+                chromsize_name(b).unwrap_or_default(),
+            )
+        });
+        for (line, replacement) in self
+            .lines
+            .iter_mut()
+            .filter(|line| chromsize_name(line).is_some())
+            .zip(sizes)
+        {
+            *line = replacement;
+        }
+        if let Some(value) = self.field("chromosomes") {
+            let mut names: Vec<_> = value.split_whitespace().collect();
+            names.sort_by(|a, b| compare(a, b));
+            self.set_field("chromosomes", &names.join(" "));
+        }
+        self.set_field("shape", "upper triangle");
     }
 
     /// pairtools `subset_chroms_in_pairsheader`.

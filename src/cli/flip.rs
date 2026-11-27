@@ -1,5 +1,7 @@
 //! `kira-pairs flip`.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Seek, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,12 +11,13 @@ use crate::chroms::{ChromOrder, ChromSizes};
 use crate::cli::ResourceOpts;
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
 use crate::cli::output::OutputPlan;
-use crate::error::Result;
+use crate::error::{KiraError, Result};
 use crate::flip::Flipper;
 use crate::metrics::{Metrics, Progress};
 use crate::pairs::parallel::OrderedParser;
 use crate::pairs::reader::PairsReader;
 use crate::pairs::record::{PairRecordRef, split_fields};
+use crate::pairs::{Header, PairsWriter};
 
 /// Arguments for `flip`.
 #[derive(Debug, Args)]
@@ -46,13 +49,30 @@ pub fn run(a: FlipArgs, ctx: &Context) -> Result<()> {
     )?;
     let (mut header, cols, body) = reader.into_parts();
     append_pg(&mut header, "flip", ctx)?;
+    header.mark_upper_triangle(&order);
     let dict = new_dict();
     let mut flipper = Flipper::new(order, &cols, Arc::clone(&dict));
     let mut plan = OutputPlan::default();
     let main = plan.add("--output", stdio_path(&a.output), &[])?;
     plan.prepare()?;
     let mut writer = res.open_writer(plan.path(main))?;
-    writer.write_header(&header)?;
+    // The header goes first even on stdout. Defer it until a changed key
+    // invalidates the declared order, or until EOF confirms it survived.
+    let mut deferred = if header
+        .field("sorted")
+        .is_some_and(|order| !matches!(order.trim(), "" | "none"))
+    {
+        let file = if let Some(dir) = &res.tmpdir {
+            std::fs::create_dir_all(dir).map_err(|e| KiraError::io(dir, e))?;
+            tempfile::tempfile_in(dir).map_err(|e| KiraError::io(dir, e))?
+        } else {
+            tempfile::tempfile()?
+        };
+        Some(BufWriter::new(file))
+    } else {
+        writer.write_header(&header)?;
+        None
+    };
     let mut parser = OrderedParser::with_depth(
         body,
         Arc::new(cols),
@@ -69,10 +89,17 @@ pub fn run(a: FlipArgs, ctx: &Context) -> Result<()> {
         for e in &chunk.entries {
             let line = chunk.line(e);
             if flipper.needs_flip(&e.key) {
+                if let Some(spool) = deferred.take() {
+                    header.set_field("sorted", "none");
+                    write_deferred(&mut writer, &header, spool)?;
+                }
                 split_fields(line, &mut ends);
                 flipper.flip_line(&PairRecordRef::new(line, &ends), &mut out);
                 writer.write_line(&out)?;
                 flipped += 1;
+            } else if let Some(spool) = deferred.as_mut() {
+                spool.write_all(line)?;
+                spool.write_all(b"\n")?;
             } else {
                 writer.write_line(line)?;
             }
@@ -82,6 +109,9 @@ pub fn run(a: FlipArgs, ctx: &Context) -> Result<()> {
     }
     let bytes_read = parser.bytes_read();
     drop(parser);
+    if let Some(spool) = deferred.take() {
+        write_deferred(&mut writer, &header, spool)?;
+    }
     let bytes_written = writer.finish()?;
     plan.publish()?;
     progress.finish(records, bytes_read);
@@ -94,4 +124,25 @@ pub fn run(a: FlipArgs, ctx: &Context) -> Result<()> {
         metrics.print();
     }
     Ok(())
+}
+
+fn write_deferred(
+    writer: &mut PairsWriter,
+    header: &Header,
+    mut spool: BufWriter<File>,
+) -> Result<()> {
+    spool.flush()?;
+    let file = spool.get_mut();
+    file.rewind()?;
+    writer.write_header(header)?;
+    let mut reader = BufReader::new(file);
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        writer.write_raw(buf)?;
+        let len = buf.len();
+        reader.consume(len);
+    }
 }

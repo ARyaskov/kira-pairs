@@ -4,9 +4,7 @@
 //! a pair is in the correct orientation when
 //! `(order(chrom1), pos1) <= (order(chrom2), pos2)`. Pairs with exactly one
 //! annotated chromosome put the annotated side first; pairs with no
-//! annotated chromosome compare the names lexicographically (`chrom1 <
-//! chrom2` is correct, so equal unannotated names are flipped, exactly as
-//! pairtools does). Flipping swaps every `xxx1`/`xxx2` column pair and
+//! annotated chromosome compare the names lexicographically, then positions. Flipping swaps every `xxx1`/`xxx2` column pair and
 //! reverses the two characters of `pair_type`.
 
 use std::sync::Arc;
@@ -72,7 +70,11 @@ impl Flipper {
                     log::warn!("unannotated chromosomes in the pairs file");
                     self.unannotated_seen = true;
                 }
-                self.dict.name(key.chrom1) < self.dict.name(key.chrom2)
+                if key.chrom1 == key.chrom2 {
+                    key.pos1 <= key.pos2
+                } else {
+                    self.dict.name(key.chrom1) < self.dict.name(key.chrom2)
+                }
             }
         };
         if (e1.is_none() || e2.is_none()) && !self.unannotated_seen {
@@ -196,17 +198,18 @@ mod tests {
             true,
             "r\tchr1\t50\tchrZ\t5\t-\t+\tUU\t2\t1\tx",
         );
-        // both unannotated: lexicographic; equal names flip (pairtools quirk)
+        // Both unannotated: lexicographic names, then positions.
         check("r\tchrA\t5\tchrB\t50\t+\t-\tUU\t1\t2\tx", false, "");
         check(
             "r\tchrB\t5\tchrA\t50\t+\t-\tUU\t1\t2\tx",
             true,
             "r\tchrA\t50\tchrB\t5\t-\t+\tUU\t2\t1\tx",
         );
+        check("r\tchrA\t5\tchrA\t50\t+\t-\tUU\t1\t2\tx", false, "");
         check(
-            "r\tchrA\t5\tchrA\t50\t+\t-\tUU\t1\t2\tx",
+            "r\tchrA\t50\tchrA\t5\t+\t-\tUU\t1\t2\tx",
             true,
-            "r\tchrA\t50\tchrA\t5\t-\t+\tUU\t2\t1\tx",
+            "r\tchrA\t5\tchrA\t50\t-\t+\tUU\t2\t1\tx",
         );
     }
 

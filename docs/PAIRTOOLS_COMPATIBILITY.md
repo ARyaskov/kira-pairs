@@ -20,7 +20,7 @@ headers after removing each tool's own `@PG` provenance record.
 | sort order (chrom1, chrom2, pos1, pos2, pair_type, stable) | exact | sort tests, 300k synthetic |
 | sort `--extra-col`                         | text by default; `COL:int` explicitly sorts signed integers in extra columns | CLI test |
 | `#sorted:` header update                   | exact for block-sorted headers; replaces an existing `none` | header test, Pairix round-trip |
-| flip                                       | exact  | `flip_matches_pairtools`, compare script |
+| flip                                       | refreshes triangular shape and mate order and clears invalid row sorting; for two ends on the same unlisted contig, orders by position | CLI tests and pairtools comparison on annotated contigs |
 | dedup `--method max`                       | exact  | adversarial + synthetic |
 | dedup `--method sum`                       | exact  | adversarial + synthetic |
 | dedup transitive clustering (scipy/sklearn backends) | exact (see note 1) | adversarial |
