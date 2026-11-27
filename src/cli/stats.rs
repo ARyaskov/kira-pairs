@@ -8,6 +8,7 @@ use clap::Args;
 
 use crate::cli::ResourceOpts;
 use crate::cli::common::{Context, Resources, new_dict, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::error::{KiraError, Result};
 use crate::metrics::{Metrics, Progress};
 use crate::pairs::parallel::OrderedParser;
@@ -54,9 +55,13 @@ fn format_of(a: &StatsArgs) -> StatsFormat {
 }
 
 fn write_output(a: &StatsArgs, res: &Resources, text: &str) -> Result<()> {
-    let mut w = crate::io::compression::open_output(stdio_path(&a.output), res.output_options())?;
+    let mut plan = OutputPlan::default();
+    let main = plan.add("--output", stdio_path(&a.output), &[])?;
+    plan.prepare()?;
+    let mut w = crate::io::compression::open_output(plan.path(main), res.output_options())?;
     w.write_all(text.as_bytes())?;
     w.finish()?;
+    plan.publish()?;
     Ok(())
 }
 

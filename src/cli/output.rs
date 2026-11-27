@@ -1,4 +1,4 @@
-//! Output validation and staging for commands with several writers.
+//! Output validation and staging for CLI commands.
 
 use std::path::{Path, PathBuf};
 

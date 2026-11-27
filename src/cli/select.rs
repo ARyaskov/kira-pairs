@@ -6,6 +6,7 @@ use clap::Args;
 
 use crate::cli::ResourceOpts;
 use crate::cli::common::{Context, Resources, append_pg, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::error::{KiraError, Result};
 use crate::io::buffered::lines;
 use crate::metrics::{Metrics, Progress};
@@ -113,11 +114,19 @@ pub fn run(a: SelectArgs, ctx: &Context) -> Result<()> {
         })
         .collect::<Result<_>>()?;
     let filter = Filter::compile(&condition, &cols, &casts)?;
-    let mut writer = res.open_writer(stdio_path(&a.output))?;
+    let mut plan = OutputPlan::default();
+    let main = plan.add("--output", stdio_path(&a.output), &[])?;
+    let additional = a
+        .output_rest
+        .as_ref()
+        .map(|_| plan.add("--output-rest", stdio_path(&a.output_rest), &[]))
+        .transpose()?;
+    plan.prepare()?;
+    let mut writer = res.open_writer(plan.path(main))?;
     writer.write_header(&header)?;
-    let mut rest = match &a.output_rest {
-        Some(p) => {
-            let mut w = res.open_writer(stdio_path(&Some(p.clone())))?;
+    let mut rest = match additional {
+        Some(id) => {
+            let mut w = res.open_writer(plan.path(id))?;
             w.write_header(&header)?;
             Some(w)
         }
@@ -169,10 +178,12 @@ pub fn run(a: SelectArgs, ctx: &Context) -> Result<()> {
     }
     let _ = ColumnMap::standard();
     let bytes_read = body.bytes_read();
+    drop(body);
     let bytes_written = writer.finish()?;
     if let Some(r) = rest {
         r.finish()?;
     }
+    plan.publish()?;
     progress.finish(records, bytes_read);
     if ctx.metrics {
         metrics.set("records_read", records);

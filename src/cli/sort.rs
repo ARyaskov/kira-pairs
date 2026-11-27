@@ -8,6 +8,7 @@ use clap::Args;
 
 use crate::cli::ResourceOpts;
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::error::Result;
 use crate::metrics::{Metrics, Progress};
 use crate::pairs::reader::PairsReader;
@@ -79,7 +80,10 @@ pub fn run(a: SortArgs, ctx: &Context) -> Result<()> {
     cfg.input_name = name;
     let dict = new_dict();
     let mut sorter = ExternalSorter::new(cfg, cols, Arc::clone(&dict))?;
-    let mut writer = res.open_writer(stdio_path(&a.output))?;
+    let mut plan = OutputPlan::default();
+    let main = plan.add("--output", stdio_path(&a.output), &[])?;
+    plan.prepare()?;
+    let mut writer = res.open_writer(plan.path(main))?;
     writer.write_header(&header)?;
 
     let mut progress = Progress::new(ctx.progress, std::time::Duration::from_secs(5));
@@ -92,6 +96,7 @@ pub fn run(a: SortArgs, ctx: &Context) -> Result<()> {
         sorter.push_block(block)?;
     }
     let bytes_read = body.bytes_read();
+    drop(body);
     let (mut stream, sm) = sorter.finish()?;
     let t1 = Instant::now();
     let mut written = 0u64;
@@ -100,6 +105,7 @@ pub fn run(a: SortArgs, ctx: &Context) -> Result<()> {
         writer.write_line(line)
     })?;
     let bytes_written = writer.finish()?;
+    plan.publish()?;
     progress.finish(written, bytes_read);
     if ctx.metrics {
         metrics.set("records_read", sm.records);

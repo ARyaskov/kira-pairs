@@ -7,6 +7,7 @@ use clap::Args;
 
 use crate::chroms::ChromSizes;
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::cli::{ResourceOpts, WalksPolicyArg};
 use crate::error::Result;
 use crate::metrics::{Metrics, Progress};
@@ -123,7 +124,15 @@ pub fn run(a: ParseArgs, ctx: &Context) -> Result<()> {
     let dict = new_dict();
     let mut parser = HicParser::new(cfg, sam_header, &chroms, dict.clone())?;
     append_pg(parser.header_mut(), "parse", ctx)?;
-    let mut writer = res.open_writer(stdio_path(&a.output))?;
+    let mut plan = OutputPlan::default();
+    let main = plan.add("--output", stdio_path(&a.output), &[])?;
+    let additional = a
+        .output_stats
+        .as_ref()
+        .map(|_| plan.add("--output-stats", stdio_path(&a.output_stats), &[]))
+        .transpose()?;
+    plan.prepare()?;
+    let mut writer = res.open_writer(plan.path(main))?;
     writer.write_header(parser.header())?;
     let mut stats = a.output_stats.as_ref().map(|_| {
         StatsAccumulator::new(DistBins::default(), dict.get(crate::chroms::UNMAPPED_CHROM))
@@ -136,15 +145,13 @@ pub fn run(a: ParseArgs, ctx: &Context) -> Result<()> {
         writer.write_line(line)
     })?;
     let bytes_written = writer.finish()?;
-    if let (Some(path), Some(s)) = (&a.output_stats, stats) {
+    if let (Some(id), Some(s)) = (additional, stats) {
         let text = crate::stats::format::render(&s.snapshot(&dict), StatsFormat::Tsv);
-        let mut w = crate::io::compression::open_output(
-            stdio_path(&Some(path.clone())),
-            res.output_options(),
-        )?;
+        let mut w = crate::io::compression::open_output(plan.path(id), res.output_options())?;
         w.write_all(text.as_bytes())?;
         w.finish()?;
     }
+    plan.publish()?;
     progress.finish(n, 0);
     if ctx.metrics {
         metrics.set("alignments_read", parser.records_in);

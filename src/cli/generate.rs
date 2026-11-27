@@ -6,6 +6,7 @@ use clap::Args;
 
 use crate::cli::ResourceOpts;
 use crate::cli::common::{Context, Resources, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::error::Result;
 use crate::generate::{GenerateConfig, generate};
 
@@ -69,9 +70,13 @@ pub fn run(a: GenerateArgs, _ctx: &Context) -> Result<()> {
         readid_length: a.readid_length,
         sorted: a.sorted,
     };
-    let mut out = crate::io::compression::open_output(stdio_path(&a.output), res.output_options())?;
+    let mut plan = OutputPlan::default();
+    let main = plan.add("--output", stdio_path(&a.output), &[])?;
+    plan.prepare()?;
+    let mut out = crate::io::compression::open_output(plan.path(main), res.output_options())?;
     let n = generate(&cfg, &mut out)?;
     out.finish()?;
+    plan.publish()?;
     log::info!("generated {n} records");
     Ok(())
 }

@@ -8,6 +8,7 @@ use clap::Args;
 use crate::chroms::{ChromOrder, ChromSizes};
 use crate::cli::ResourceOpts;
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
+use crate::cli::output::OutputPlan;
 use crate::error::Result;
 use crate::flip::Flipper;
 use crate::metrics::{Metrics, Progress};
@@ -47,7 +48,10 @@ pub fn run(a: FlipArgs, ctx: &Context) -> Result<()> {
     append_pg(&mut header, "flip", ctx)?;
     let dict = new_dict();
     let mut flipper = Flipper::new(order, &cols, Arc::clone(&dict));
-    let mut writer = res.open_writer(stdio_path(&a.output))?;
+    let mut plan = OutputPlan::default();
+    let main = plan.add("--output", stdio_path(&a.output), &[])?;
+    plan.prepare()?;
+    let mut writer = res.open_writer(plan.path(main))?;
     writer.write_header(&header)?;
     let mut parser = OrderedParser::with_depth(
         body,
@@ -79,6 +83,7 @@ pub fn run(a: FlipArgs, ctx: &Context) -> Result<()> {
     let bytes_read = parser.bytes_read();
     drop(parser);
     let bytes_written = writer.finish()?;
+    plan.publish()?;
     progress.finish(records, bytes_read);
     if ctx.metrics {
         metrics.set("records_read", records);
