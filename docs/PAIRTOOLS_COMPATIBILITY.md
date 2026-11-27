@@ -19,7 +19,7 @@ headers after removing each tool's own `@PG` provenance record.
 | `#chromosomes:` after sort                 | deviates: names only, pairtools adds a stray `:` token (bug) | `edge.pairs` |
 | sort order (chrom1, chrom2, pos1, pos2, pair_type, stable) | exact | sort tests, 300k synthetic |
 | sort `--extra-col`                         | lexicographic only (pairtools: numeric for int dtypes) | unit test |
-| `#sorted:` header update                   | exact  | sort tests |
+| `#sorted:` header update                   | exact for block-sorted headers; replaces an existing `none` | header test, Pairix round-trip |
 | flip                                       | exact  | `flip_matches_pairtools`, compare script |
 | dedup `--method max`                       | exact  | adversarial + synthetic |
 | dedup `--method sum`                       | exact  | adversarial + synthetic |
@@ -40,7 +40,7 @@ headers after removing each tool's own `@PG` provenance record.
 | select operators (`== != < <= > >= and or not in`), arithmetic, `abs`, `csv_match`, `wildcard_match`, `regex_match`, `COLS[i]` | exact for these forms | goldens, compare script |
 | select arbitrary Python                    | not supported (safe subset only) | — |
 | select `--output-rest`, `--chrom-subset`, `--remove-columns`, `--type-cast` | implemented | tests |
-| bin                                        | kira-pairs extension (cooler bin numbering, COO/BG2) | tests |
+| bin                                        | kira-pairs extension (Cooler bin numbering, COO/BG2) | exact bin and pixel round-trips via `scripts/check_interop.py` |
 | parse `--walks-policy 5unique/5any/3unique/3any/mask` | exact | goldens, compare script |
 | parse `--walks-policy all`, `parse2`       | not implemented (error) | — |
 | parse `--min-mapq`, `--max-molecule-size`, `--max-inter-align-gap`, `--report-alignment-end`, `--no-flip` | exact | compare script |
@@ -50,7 +50,7 @@ headers after removing each tool's own `@PG` provenance record.
 | parse `--add-columns seq`, `--drop-seq`    | implemented; oracle crashes (pysam/Python 3.14), verified by unit tests only | — |
 | parse `--add-columns mismatches`, `--readid-transform`, `--output-parsed-alignments` | not implemented | — |
 | parse header (`#chromsize` order, `#samheader`) | exact | goldens |
-| parse CRAM                                 | not supported | — |
+| parse CRAM                                 | via samtools conversion and QNAME collation | `scripts/check_interop.py` |
 | process (parse→sort→dedup→stats)           | exact vs `pairtools parse \| sort \| dedup` | `process_matches_parse_sort_dedup` |
 | phase, restrict, filterbycov, scaling, sample, split, merge, header | not implemented | — |
 

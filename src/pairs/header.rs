@@ -165,9 +165,10 @@ impl Header {
         Ok(cs)
     }
 
-    /// True when a `#sorted:` line is present.
+    /// True when the header declares chromosome-pair block sorting.
     pub fn is_sorted(&self) -> bool {
-        self.lines.iter().any(|l| l.starts_with("#sorted"))
+        self.field("sorted")
+            .is_some_and(|order| order.trim_end() == SORTED_VALUE)
     }
 
     /// pairtools `mark_header_as_sorted`.
@@ -177,7 +178,9 @@ impl Header {
                 "input file is not valid .pairs: header is empty or lacks '## pairs format'",
             ));
         }
-        if !self.is_sorted() {
+        if self.field("sorted").is_some() {
+            self.set_field("sorted", SORTED_VALUE);
+        } else {
             let line = format!("#sorted: {SORTED_VALUE}");
             if self.lines[0].starts_with("##") {
                 self.lines.insert(1, line);
@@ -200,7 +203,7 @@ impl Header {
     /// pairtools `_update_header_entry`: replace or insert `#field: value`.
     pub fn set_field(&mut self, field: &str, value: &str) {
         let newline = format!("#{field}: {value}");
-        let prefix = format!("#{field}");
+        let prefix = format!("#{field}:");
         let mut found = false;
         for l in &mut self.lines {
             if l.starts_with(&prefix) {
@@ -465,6 +468,21 @@ mod tests {
         let n = h.lines().len();
         h.mark_sorted().unwrap();
         assert_eq!(h.lines().len(), n);
+    }
+
+    #[test]
+    fn replaces_explicit_unsorted_field() {
+        let mut h = Header::from_lines([
+            "## pairs format v1.0",
+            "#sorted: none",
+            "#sortedness: custom",
+        ])
+        .unwrap();
+        assert!(!h.is_sorted());
+        h.mark_sorted().unwrap();
+        assert!(h.is_sorted());
+        assert_eq!(h.fields("sorted"), vec![SORTED_VALUE]);
+        assert_eq!(h.field("sortedness"), Some("custom"));
     }
 
     #[test]
