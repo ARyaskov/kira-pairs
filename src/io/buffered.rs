@@ -69,55 +69,49 @@ impl<R: Read> BlockReader<R> {
             return Ok(None);
         }
         let mut buf = std::mem::take(&mut self.carry);
-        let target = self.block_size;
-        if buf.capacity() < target + 1 {
-            buf.reserve(target + 1 - buf.len());
-        }
-        // Fill until we have at least `target` bytes or hit EOF.
-        while !self.eof && buf.len() < target {
-            let old = buf.len();
-            buf.resize(target.max(old + 1), 0);
-            match self.inner.read(&mut buf[old..]) {
-                Ok(0) => {
-                    buf.truncate(old);
-                    self.eof = true;
-                }
-                Ok(n) => {
-                    buf.truncate(old + n);
-                    self.bytes_read += n as u64;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    buf.truncate(old);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        if buf.is_empty() {
-            return Ok(None);
-        }
-        // Split at the last newline; the remainder is carried over. At end
-        // of input everything is emitted (an unterminated final line gets a
-        // newline appended).
-        if self.eof {
-            if !buf.ends_with(b"\n") {
-                buf.push(b'\n');
-            }
-        } else {
-            match memrchr(b'\n', &buf) {
-                Some(p) => {
-                    let cut = p + 1;
-                    if cut < buf.len() {
-                        self.carry.extend_from_slice(&buf[cut..]);
-                        buf.truncate(cut);
+        let mut target = self.block_size;
+        let mut scanned = 0;
+        loop {
+            while !self.eof && buf.len() < target {
+                let old = buf.len();
+                buf.resize(target, 0);
+                match self.inner.read(&mut buf[old..]) {
+                    Ok(0) => {
+                        buf.truncate(old);
+                        self.eof = true;
                     }
-                }
-                None => {
-                    // A single line longer than the block: keep growing.
-                    self.carry = buf;
-                    self.block_size *= 2;
-                    return self.next_block();
+                    Ok(n) => {
+                        buf.truncate(old + n);
+                        self.bytes_read += n as u64;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                        buf.truncate(old);
+                    }
+                    Err(e) => return Err(e),
                 }
             }
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            if self.eof {
+                if !buf.ends_with(b"\n") {
+                    buf.push(b'\n');
+                }
+                break;
+            }
+            if let Some(last) = memrchr(b'\n', &buf[scanned..]) {
+                let cut = scanned + last + 1;
+                if cut < buf.len() {
+                    self.carry.extend_from_slice(&buf[cut..]);
+                    buf.truncate(cut);
+                }
+                break;
+            }
+            // Extend just this block. The scanned prefix has no newline.
+            scanned = buf.len();
+            target = scanned
+                .checked_add(self.block_size)
+                .ok_or_else(|| io::Error::other("line is too long"))?;
         }
         let n_lines = memchr::memchr_iter(b'\n', &buf).count() as u64;
         let block = LineBlock {
@@ -180,6 +174,32 @@ mod tests {
         assert!(b.data.starts_with(&long));
         assert_eq!(b.n_lines, 2);
         assert!(r.next_block().unwrap().is_none());
+    }
+
+    #[test]
+    fn long_line_leaves_following_blocks_at_the_configured_size() {
+        let size = 64 * 1024;
+        let mut data = vec![b'x'; 3 * size + 7];
+        data.push(b'\n');
+        data.extend(b"s\n".repeat(3 * size));
+        let mut reader = BlockReader::new(data.as_slice(), size);
+        let first = reader.next_block().unwrap().unwrap();
+        assert!(first.data.len() > size);
+        let mut line = first.n_lines + 1;
+        let mut index = 1;
+        let mut offset = first.data.len();
+        while let Some(block) = reader.next_block().unwrap() {
+            assert!(block.data.len() <= size);
+            assert_eq!(block.first_line, line);
+            assert_eq!(block.index, index);
+            assert_eq!(block.data, data[offset..offset + block.data.len()]);
+            offset += block.data.len();
+            line += block.n_lines;
+            index += 1;
+        }
+        assert_eq!(offset, data.len());
+        assert_eq!(line, (3 * size + 2) as u64);
+        assert_eq!(reader.bytes_read(), data.len() as u64);
     }
 
     #[test]
