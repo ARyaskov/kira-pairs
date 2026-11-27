@@ -13,7 +13,7 @@ use crate::error::{KiraError, Result};
 use crate::metrics::{Metrics, Progress};
 use crate::pairs::parallel::OrderedParser;
 use crate::pairs::reader::PairsReader;
-use crate::stats::format::{parse_tsv, parse_yaml, render};
+use crate::stats::format::{parse_tsv, parse_yaml_filter, render, render_yaml_filter};
 use crate::stats::{DistBins, StatsAccumulator, StatsFormat, StatsSnapshot};
 
 /// Arguments for `stats`.
@@ -30,6 +30,9 @@ pub struct StatsArgs {
     /// YAML output (and YAML inputs for --merge).
     #[arg(long)]
     pub yaml: bool,
+    /// Filter name to merge when reading YAML stats.
+    #[arg(long, requires_all = ["merge", "yaml"], value_name = "NAME")]
+    pub merge_filter: Option<String>,
     /// JSON output (kira-pairs extension).
     #[arg(long, conflicts_with = "yaml")]
     pub json: bool,
@@ -73,6 +76,7 @@ pub fn run(a: StatsArgs, ctx: &Context) -> Result<()> {
             return Err(KiraError::arg("--merge requires at least one stats file"));
         }
         let mut merged: Option<StatsSnapshot> = None;
+        let mut filter_name: Option<String> = None;
         for p in &a.input {
             let mut src =
                 crate::io::compression::open_input(stdio_path(&Some(p.clone())), res.io_threads)?;
@@ -82,7 +86,20 @@ pub fn run(a: StatsArgs, ctx: &Context) -> Result<()> {
                 .map_err(|e| KiraError::io(p, e))?;
             let name = p.display().to_string();
             let snap = if a.yaml {
-                parse_yaml(&text, &name)?
+                let (filter, snap) = parse_yaml_filter(&text, &name, a.merge_filter.as_deref())?;
+                match &filter_name {
+                    Some(previous) if previous != &filter => {
+                        return Err(KiraError::format(
+                            format!(
+                                "cannot merge different YAML stats filters: {previous:?} and {filter:?}"
+                            ),
+                            crate::error::Location::file(&name),
+                        ));
+                    }
+                    None => filter_name = Some(filter),
+                    _ => {}
+                }
+                snap
             } else {
                 parse_tsv(&text, &name)?
             };
@@ -95,7 +112,11 @@ pub fn run(a: StatsArgs, ctx: &Context) -> Result<()> {
         }
         let merged =
             merged.unwrap_or_else(|| StatsSnapshot::empty(DistBins::new(a.n_dist_bins_decade)));
-        return write_output(&a, &res, &render(&merged, format_of(&a)));
+        let text = match filter_name.as_deref() {
+            Some(filter) => render_yaml_filter(&merged, filter),
+            None => render(&merged, format_of(&a)),
+        };
+        return write_output(&a, &res, &text);
     }
     if a.input.len() > 1 {
         return Err(KiraError::arg(

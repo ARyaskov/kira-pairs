@@ -230,13 +230,7 @@ pub fn render(s: &StatsSnapshot, format: StatsFormat) -> String {
             }
             out
         }
-        StatsFormat::Yaml => {
-            let mut out = String::new();
-            let mut root = Node::map();
-            root.insert("no_filter", tree(s, true));
-            write_yaml(&root, 0, &mut out, 0);
-            out
-        }
+        StatsFormat::Yaml => render_yaml_filter(s, "no_filter"),
         StatsFormat::Json => {
             let mut root = Node::map();
             root.insert("no_filter", tree(s, false));
@@ -246,6 +240,14 @@ pub fn render(s: &StatsSnapshot, format: StatsFormat) -> String {
             out
         }
     }
+}
+
+pub(crate) fn render_yaml_filter(s: &StatsSnapshot, name: &str) -> String {
+    let mut out = String::new();
+    let mut root = Node::map();
+    root.insert(name, tree(s, true));
+    write_yaml(&root, 0, &mut out, 0);
+    out
 }
 
 fn yaml_needs_quotes(s: &str) -> bool {
@@ -334,7 +336,7 @@ fn write_yaml(node: &Node, indent: usize, out: &mut String, mode: u8) {
                 } else {
                     let _ = writeln!(out, "{pad}{key}:");
                     let child_mode = match mode {
-                        0 if k == "dist_freq" => 1,
+                        0 if indent == 2 && k == "dist_freq" => 1,
                         1 => 2,
                         _ => 0,
                     };
@@ -409,26 +411,56 @@ pub fn parse_tsv(text: &str, name: &str) -> Result<StatsSnapshot> {
     snapshot_from_flat(&flat, name)
 }
 
-/// Parse a YAML stats file (first filter only).
+/// Parse a YAML stats file containing a single named filter.
 pub fn parse_yaml(text: &str, name: &str) -> Result<StatsSnapshot> {
-    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(|e| {
-        KiraError::format(
-            format!("{name}: invalid YAML stats: {e}"),
-            crate::error::Location::file(name),
-        )
-    })?;
-    let mapping = doc.as_mapping().ok_or_else(|| {
-        KiraError::format(
-            format!("{name}: YAML stats must be a mapping"),
-            crate::error::Location::file(name),
-        )
-    })?;
-    let (_, filter) = mapping.iter().next().ok_or_else(|| {
-        KiraError::format(
-            format!("{name}: empty YAML stats"),
-            crate::error::Location::file(name),
-        )
-    })?;
+    parse_yaml_filter(text, name, None).map(|(_, snapshot)| snapshot)
+}
+
+/// Parse the named YAML filter, or the sole filter if no name is supplied.
+///
+/// Returns the filter name together with its statistics.
+pub fn parse_yaml_filter(
+    text: &str,
+    name: &str,
+    selected: Option<&str>,
+) -> Result<(String, StatsSnapshot)> {
+    use serde_yaml_ng::Value as Yaml;
+    let error = |message| KiraError::format(message, crate::error::Location::file(name));
+    let doc: Yaml =
+        serde_yaml_ng::from_str(text).map_err(|e| error(format!("invalid YAML stats: {e}")))?;
+    let mapping = doc
+        .as_mapping()
+        .ok_or_else(|| error("YAML stats must be a mapping".into()))?;
+    let (key, filter) = match selected {
+        Some(key) => {
+            let filter = mapping
+                .get(key)
+                .ok_or_else(|| error(format!("YAML stats have no filter {key:?}")))?;
+            (key, filter)
+        }
+        None => {
+            let mut filters = mapping.iter();
+            let (key, filter) = filters
+                .next()
+                .ok_or_else(|| error("empty YAML stats".into()))?;
+            if filters.next().is_some() {
+                let names = mapping.keys().filter_map(Yaml::as_str).collect::<Vec<_>>();
+                return Err(error(format!(
+                    "YAML stats contain multiple filters ({}); select one with --merge-filter",
+                    names.join(", ")
+                )));
+            }
+            let key = key
+                .as_str()
+                .ok_or_else(|| error("YAML stats filter names must be strings".into()))?;
+            (key, filter)
+        }
+    };
+    if !filter.is_mapping() {
+        return Err(error(format!(
+            "YAML stats filter {key:?} must be a mapping"
+        )));
+    }
     let mut flat = Vec::new();
     flatten_yaml(filter, String::new(), &mut flat);
     // dist_freq in YAML is strand -> bin -> count; TSV form is bin -> strand.
@@ -443,7 +475,7 @@ pub fn parse_yaml(text: &str, name: &str) -> Result<StatsSnapshot> {
             }
         })
         .collect();
-    snapshot_from_flat(&flat, name)
+    Ok((key.to_owned(), snapshot_from_flat(&flat, name)?))
 }
 
 fn flatten_yaml(v: &serde_yaml_ng::Value, prefix: String, out: &mut Vec<(String, String)>) {
@@ -616,6 +648,8 @@ mod tests {
         assert_eq!(a.dist_freq[3][40], 6);
         let mut c = sample();
         c.chromsizes = vec![("chrX".into(), 1)];
+        let before = a.clone();
         assert!(a.merge(&c).is_err());
+        assert_eq!(a, before);
     }
 }

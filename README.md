@@ -112,7 +112,7 @@ kira-pairs dedup     [INPUT] -o OUT [--output-dups F] [--output-unmapped F] [--o
                      [--max-mismatch N] [--method max|sum] [--clustering transitive|greedy]
                      [--mark-dups|--no-mark-dups] [--keep-parent-id] [--extra-col-pair C1 C2]...
 kira-pairs stats     [INPUT] -o OUT [--yaml|--json] [--n-dist-bins-decade N]
-kira-pairs stats     --merge STATS... -o OUT [--yaml]
+kira-pairs stats     --merge STATS... -o OUT [--yaml [--merge-filter NAME]]
 kira-pairs select    CONDITION [INPUT] -o OUT [--output-rest F] [-t COL TYPE]... [--chrom-subset F]
 kira-pairs bin       [INPUT] -o OUT -c chrom.sizes -r RES [-r RES]... [--format coo|bg2]
                      [--min-mapq N] [--pair-types LIST] [--bins-out F]

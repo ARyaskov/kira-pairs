@@ -388,6 +388,12 @@ impl StatsSnapshot {
         if self.bins != other.bins {
             return Err("distance bins differ between stats files".into());
         }
+        if !self.chromsizes.is_empty()
+            && !other.chromsizes.is_empty()
+            && self.chromsizes != other.chromsizes
+        {
+            return Err("cannot merge stats with different chromsizes".into());
+        }
         self.total += other.total;
         self.total_unmapped += other.total_unmapped;
         self.total_single_sided_mapped += other.total_single_sided_mapped;
@@ -420,8 +426,6 @@ impl StatsSnapshot {
         }
         if self.chromsizes.is_empty() {
             self.chromsizes = other.chromsizes.clone();
-        } else if !other.chromsizes.is_empty() && self.chromsizes != other.chromsizes {
-            return Err("cannot merge stats with different chromsizes".into());
         }
         Ok(())
     }
