@@ -11,72 +11,11 @@ use crate::dedup::{DedupConfig, Deduper, Emitted, Outcome};
 use crate::error::Result;
 use crate::pairs::columns::ColumnMap;
 use crate::pairs::header::Header;
-use crate::pairs::record::PairKey;
 use crate::parse::{AlignmentSource, HicParser, ParseConfig, drive};
 use crate::sort::external::{ExternalSorter, SortConfig, SortMetrics};
-use crate::sort::key::{ParsedChunk, SortEntry};
 use crate::stats::StatsAccumulator;
 
-/// Chunk size (bytes of lines) handed to the sorter at once.
-const CHUNK_BYTES: usize = 4 * 1024 * 1024;
-
-/// Accumulates parsed lines into chunks for the sorter.
-pub struct ChunkBuilder {
-    chunk: ParsedChunk,
-}
-
-impl ChunkBuilder {
-    /// Empty builder.
-    pub fn new() -> Self {
-        Self {
-            chunk: ParsedChunk {
-                data: Vec::with_capacity(CHUNK_BYTES + 4096),
-                entries: Vec::with_capacity(CHUNK_BYTES / 80),
-            },
-        }
-    }
-
-    /// Append one record; returns a full chunk when the threshold is hit.
-    #[inline]
-    pub fn push(&mut self, key: &PairKey, line: &[u8]) -> Option<ParsedChunk> {
-        let off = self.chunk.data.len() as u32;
-        self.chunk.data.extend_from_slice(line);
-        self.chunk.data.push(b'\n');
-        self.chunk.entries.push(SortEntry {
-            key: *key,
-            chunk: 0,
-            off,
-            len: line.len() as u32,
-        });
-        if self.chunk.data.len() >= CHUNK_BYTES {
-            Some(self.take())
-        } else {
-            None
-        }
-    }
-
-    /// Take the current chunk.
-    pub fn take(&mut self) -> ParsedChunk {
-        std::mem::replace(
-            &mut self.chunk,
-            ParsedChunk {
-                data: Vec::with_capacity(CHUNK_BYTES + 4096),
-                entries: Vec::with_capacity(CHUNK_BYTES / 80),
-            },
-        )
-    }
-
-    /// Whether anything is buffered.
-    pub fn is_empty(&self) -> bool {
-        self.chunk.entries.is_empty()
-    }
-}
-
-impl Default for ChunkBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub use crate::sort::key::ChunkBuilder;
 
 /// Stage timings and counters of a fused run.
 #[derive(Debug, Default, Clone)]
@@ -107,22 +46,15 @@ pub fn parse_and_sort(
 ) -> Result<(crate::sort::external::SortedStream, ProcessMetrics)> {
     let cols = ColumnMap::from_names(parser.header().columns())?;
     let dict = Arc::clone(parser.dict());
+    let mut builder = ChunkBuilder::with_block_size(sort_cfg.budget.block_size(sort_cfg.threads));
     let mut sorter = ExternalSorter::new(sort_cfg, cols, dict)?;
-    let mut builder = ChunkBuilder::new();
     let t0 = Instant::now();
-    let mut err: Option<crate::error::KiraError> = None;
     drive(source, parser, stats, name, |key, line| {
-        if let Some(chunk) = builder.push(key, line)
-            && let Err(e) = sorter.push_chunk(chunk)
-        {
-            err = Some(e);
-            return Err(crate::error::KiraError::IoPlain(std::io::Error::other(
-                "sorter failed",
-            )));
+        if let Some(chunk) = builder.push(key, line) {
+            sorter.push_chunk(chunk)?;
         }
         Ok(())
-    })
-    .map_err(|e| err.take().unwrap_or(e))?;
+    })?;
     if !builder.is_empty() {
         sorter.push_chunk(builder.take())?;
     }

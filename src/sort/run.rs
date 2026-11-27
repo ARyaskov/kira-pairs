@@ -167,11 +167,6 @@ impl RunWriter {
         })
     }
 
-    /// Whether payloads are compressed.
-    pub fn compress(&self) -> bool {
-        self.compress
-    }
-
     /// Write a (possibly already compressed) block.
     pub fn write_block(&mut self, payload: &[u8], raw_len: u32, n: u32) -> Result<()> {
         let mut hdr = [0u8; 12];
@@ -280,7 +275,8 @@ impl RunReader {
     }
 
     /// Records declared in the header.
-    pub fn n_records(&self) -> u64 {
+    #[cfg(test)]
+    fn n_records(&self) -> u64 {
         self.n_records
     }
 

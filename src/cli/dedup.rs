@@ -45,6 +45,26 @@ pub struct DedupArgs {
     /// Distance bins per decade for the stats distance histogram.
     #[arg(long, default_value_t = 8, value_name = "N")]
     pub n_dist_bins_decade: usize,
+    /// Shared clustering options.
+    #[command(flatten)]
+    pub dedup: DedupOpts,
+    /// Mark duplicates as `DD` in pair_type.
+    #[arg(long, default_value_t = true, overrides_with = "no_mark_dups")]
+    pub mark_dups: bool,
+    /// Keep the original pair_type of duplicates.
+    #[arg(long)]
+    pub no_mark_dups: bool,
+    /// Which outputs receive the header.
+    #[arg(long, default_value = "both", value_parser = ["dups", "dedup", "both", "none"])]
+    pub send_header_to: String,
+    /// Resource options.
+    #[command(flatten)]
+    pub res: ResourceOpts,
+}
+
+/// Clustering options shared by `dedup` and `process`.
+#[derive(Debug, Args)]
+pub struct DedupOpts {
     /// Pairs with both sides within this distance (bp) are duplicates.
     #[arg(long, default_value_t = 3, value_name = "N")]
     pub max_mismatch: u64,
@@ -57,12 +77,6 @@ pub struct DedupArgs {
     /// pairtools backend name (alias for --clustering).
     #[arg(long, value_enum, conflicts_with = "clustering")]
     pub backend: Option<BackendArg>,
-    /// Mark duplicates as `DD` in pair_type.
-    #[arg(long, default_value_t = true, overrides_with = "no_mark_dups")]
-    pub mark_dups: bool,
-    /// Keep the original pair_type of duplicates.
-    #[arg(long)]
-    pub no_mark_dups: bool,
     /// Add a `parent_readID` column to duplicates.
     #[arg(long)]
     pub keep_parent_id: bool,
@@ -70,12 +84,35 @@ pub struct DedupArgs {
     /// duplicates, e.g. --extra-col-pair phase1 phase2. May be repeated.
     #[arg(long = "extra-col-pair", num_args = 2, value_names = ["COLUMN1", "COLUMN2"])]
     pub extra_col_pair: Vec<String>,
-    /// Which outputs receive the header.
-    #[arg(long, default_value = "both", value_parser = ["dups", "dedup", "both", "none"])]
-    pub send_header_to: String,
-    /// Resource options.
-    #[command(flatten)]
-    pub res: ResourceOpts,
+}
+
+impl DedupOpts {
+    pub(super) fn config(
+        &self,
+        cols: &crate::pairs::ColumnMap,
+        name: String,
+    ) -> Result<DedupConfig> {
+        let clustering = match self.backend {
+            Some(BackendArg::Cython) => Clustering::Greedy,
+            Some(_) => Clustering::Transitive,
+            None => match self.clustering {
+                ClusteringArg::Transitive => Clustering::Transitive,
+                ClusteringArg::Greedy => Clustering::Greedy,
+            },
+        };
+        Ok(DedupConfig {
+            max_mismatch: self.max_mismatch,
+            method: match self.method {
+                MethodArg::Max => Method::Max,
+                MethodArg::Sum => Method::Sum,
+            },
+            clustering,
+            keep_parent_id: self.keep_parent_id,
+            extra_col_pairs: resolve_extra_col_pairs(&self.extra_col_pair, cols)?,
+            readid_col: cols.readid,
+            input_name: name,
+        })
+    }
 }
 
 /// Output routing for dedup results.
@@ -291,14 +328,6 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
     let res = Resources::from_opts(&a.res)?;
     let mut metrics = Metrics::start();
     let mark_dups = a.mark_dups && !a.no_mark_dups;
-    let clustering = match a.backend {
-        Some(BackendArg::Cython) => Clustering::Greedy,
-        Some(_) => Clustering::Transitive,
-        None => match a.clustering {
-            ClusteringArg::Transitive => Clustering::Transitive,
-            ClusteringArg::Greedy => Clustering::Greedy,
-        },
-    };
     let input = stdio_path(&a.input);
     let reader = PairsReader::open_with_block_size(
         input,
@@ -306,7 +335,7 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         res.budget.block_size(res.threads),
     )?;
     let (mut header, cols, body) = reader.into_parts();
-    let name = body.name().to_string();
+    let cfg = a.dedup.config(&cols, body.name().to_string())?;
     if !header.is_sorted() && !header.is_empty() {
         log::warn!(
             "pairs file appears not to be sorted (no #sorted: header); dedup might produce wrong results"
@@ -351,7 +380,7 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         dups,
         unmapped,
     }
-    .open(&plan, &res, &header, a.keep_parent_id, &a.send_header_to)?;
+    .open(&plan, &res, &header, cfg.keep_parent_id, &a.send_header_to)?;
     let dict = new_dict();
     let stats = a.output_stats.as_ref().map(|_| {
         StatsAccumulator::new(
@@ -364,24 +393,12 @@ pub fn run(a: DedupArgs, ctx: &Context) -> Result<()> {
         dups,
         unmapped,
         mark_dups,
-        keep_parent_id: a.keep_parent_id,
-        parent_only_on_dups: clustering == Clustering::Greedy,
+        keep_parent_id: cfg.keep_parent_id,
+        parent_only_on_dups: cfg.clustering == Clustering::Greedy,
         readid_col: cols.readid,
         pair_type_col: cols.pair_type,
         stats,
         scratch: Vec::with_capacity(256),
-    };
-    let cfg = DedupConfig {
-        max_mismatch: a.max_mismatch,
-        method: match a.method {
-            MethodArg::Max => Method::Max,
-            MethodArg::Sum => Method::Sum,
-        },
-        clustering,
-        keep_parent_id: a.keep_parent_id,
-        extra_col_pairs: resolve_extra_col_pairs(&a.extra_col_pair, &cols)?,
-        readid_col: cols.readid,
-        input_name: name,
     };
     let mut deduper = Deduper::new(cfg, &dict).with_memory_limit(res.budget.records);
     let cols = Arc::new(cols);

@@ -4,8 +4,8 @@
 
 pub mod external;
 pub mod key;
-pub mod merge;
-pub mod run;
+mod merge;
+mod run;
 
 pub use external::{ExternalSorter, SortConfig, SortMetrics, SortedStream};
 pub use key::{ParsedChunk, SortEntry, SortKeyContext};

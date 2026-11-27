@@ -65,11 +65,6 @@ impl MemorySource {
         self.started = true;
     }
 
-    /// Number of records.
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// True when there are no records.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -160,11 +155,6 @@ impl<S: RunSource> Merger<S> {
         };
         m.build();
         m
-    }
-
-    /// Number of sources.
-    pub fn n_sources(&self) -> usize {
-        self.k
     }
 
     #[inline]

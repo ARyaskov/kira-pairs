@@ -45,7 +45,71 @@ impl ParsedChunk {
     }
 }
 
-/// Everything needed to compare two entries: chromosome ranks and, for the
+/// Chunk size (bytes of lines) handed to the sorter at once.
+const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// Accumulates parsed lines into chunks for the sorter.
+pub struct ChunkBuilder {
+    chunk: ParsedChunk,
+    block_size: usize,
+}
+
+impl ChunkBuilder {
+    /// Empty builder.
+    pub fn new() -> Self {
+        Self::with_block_size(CHUNK_BYTES)
+    }
+
+    pub(crate) fn with_block_size(block_size: usize) -> Self {
+        Self {
+            chunk: Self::empty_chunk(block_size),
+            block_size,
+        }
+    }
+
+    fn empty_chunk(block_size: usize) -> ParsedChunk {
+        ParsedChunk {
+            data: Vec::with_capacity(block_size + 4096),
+            entries: Vec::with_capacity(block_size / 80),
+        }
+    }
+
+    /// Append one record; returns a full chunk when the threshold is hit.
+    #[inline]
+    pub fn push(&mut self, key: &PairKey, line: &[u8]) -> Option<ParsedChunk> {
+        let off = self.chunk.data.len() as u32;
+        self.chunk.data.extend_from_slice(line);
+        self.chunk.data.push(b'\n');
+        self.chunk.entries.push(SortEntry {
+            key: *key,
+            chunk: 0,
+            off,
+            len: line.len() as u32,
+        });
+        if self.chunk.data.len() >= self.block_size {
+            Some(self.take())
+        } else {
+            None
+        }
+    }
+
+    /// Take the current chunk.
+    pub fn take(&mut self) -> ParsedChunk {
+        std::mem::replace(&mut self.chunk, Self::empty_chunk(self.block_size))
+    }
+
+    /// Whether anything is buffered.
+    pub fn is_empty(&self) -> bool {
+        self.chunk.entries.is_empty()
+    }
+}
+
+impl Default for ChunkBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// rare ties on inline fields, access to the lines themselves.
 #[derive(Debug, Clone)]
 pub struct SortKeyContext {

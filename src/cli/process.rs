@@ -11,11 +11,11 @@ use crate::binning::Binner;
 use crate::chroms::ChromSizes;
 use crate::cli::bin::{resolve_paths, write_bins, write_table};
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
-use crate::cli::dedup::{DedupDestinations, DedupOutputs};
+use crate::cli::dedup::{DedupDestinations, DedupOpts, DedupOutputs};
 use crate::cli::output::OutputPlan;
 use crate::cli::parse::ParseOpts;
-use crate::cli::{BinFormatArg, ClusteringArg, MethodArg, ResourceOpts};
-use crate::dedup::{Clustering, DedupConfig, Deduper, Method};
+use crate::cli::{BinFormatArg, ResourceOpts};
+use crate::dedup::{Clustering, Deduper};
 use crate::error::{KiraError, Result};
 use crate::metrics::Metrics;
 use crate::parse::{HicParser, open_alignments};
@@ -58,21 +58,12 @@ pub struct ProcessArgs {
     /// Bin output format.
     #[arg(long, value_enum, default_value_t = BinFormatArg::Coo)]
     pub bin_format: BinFormatArg,
-    /// Maximal mismatch for duplicates.
-    #[arg(long, default_value_t = 3, value_name = "N")]
-    pub max_mismatch: u64,
-    /// Duplicate metric.
-    #[arg(long, value_enum, default_value_t = MethodArg::Max)]
-    pub method: MethodArg,
-    /// Duplicate clustering.
-    #[arg(long, value_enum, default_value_t = ClusteringArg::Transitive)]
-    pub clustering: ClusteringArg,
     /// Keep the original pair_type of duplicates instead of `DD`.
     #[arg(long)]
     pub no_mark_dups: bool,
-    /// Add parent_readID to duplicates.
-    #[arg(long)]
-    pub keep_parent_id: bool,
+    /// Shared clustering options.
+    #[command(flatten)]
+    pub dedup: DedupOpts,
     /// Parse options.
     #[command(flatten)]
     pub parse: ParseOpts,
@@ -150,6 +141,7 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
     let mut header = parser.header().clone();
     header.mark_sorted()?;
     let cols = crate::pairs::columns::ColumnMap::from_names(header.columns())?;
+    let dedup_cfg = a.dedup.config(&cols, name.clone())?;
     // Sorter configuration.
     let mut sort_cfg = SortConfig::new(res.threads, res.budget);
     sort_cfg.tmpdir = res.tmpdir.clone();
@@ -159,7 +151,7 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
     // Outputs.
     let mark_dups = !a.no_mark_dups;
     let (main, dups, unmapped) =
-        destinations.open(&plan, &res, &header, a.keep_parent_id, "both")?;
+        destinations.open(&plan, &res, &header, dedup_cfg.keep_parent_id, "both")?;
     let stats = a.output_stats.as_ref().map(|_| {
         StatsAccumulator::new(DistBins::default(), dict.get(crate::chroms::UNMAPPED_CHROM))
     });
@@ -168,8 +160,8 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
         dups,
         unmapped,
         mark_dups,
-        keep_parent_id: a.keep_parent_id,
-        parent_only_on_dups: a.clustering == ClusteringArg::Greedy,
+        keep_parent_id: dedup_cfg.keep_parent_id,
+        parent_only_on_dups: dedup_cfg.clustering == Clustering::Greedy,
         readid_col: cols.readid,
         pair_type_col: cols.pair_type,
         stats,
@@ -185,21 +177,6 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
             res.tmpdir.as_deref(),
         );
         Some(Binner::new(bcfg, Arc::clone(&dict))?)
-    };
-    let dedup_cfg = DedupConfig {
-        max_mismatch: a.max_mismatch,
-        method: match a.method {
-            MethodArg::Max => Method::Max,
-            MethodArg::Sum => Method::Sum,
-        },
-        clustering: match a.clustering {
-            ClusteringArg::Transitive => Clustering::Transitive,
-            ClusteringArg::Greedy => Clustering::Greedy,
-        },
-        keep_parent_id: a.keep_parent_id,
-        extra_col_pairs: Vec::new(),
-        readid_col: cols.readid,
-        input_name: name.clone(),
     };
     let t1 = Instant::now();
     let dm = consume_sorted_with_deduper(

@@ -793,6 +793,25 @@ fn process_matches_parse_sort_dedup() {
     let dups = dir.path().join("d.pairs");
     let stats = dir.path().join("s.txt");
     let bins = dir.path().join("b.tsv");
+    let parsed = ok(&[
+        "parse",
+        bam.to_str().unwrap(),
+        "-c",
+        cs.to_str().unwrap(),
+        "--drop-sam",
+    ]);
+    let sorted = run(&["sort"], Some(&parsed));
+    assert_eq!(sorted.status, 0, "{}", sorted.stderr);
+    let deduped = run(
+        &["dedup", "--extra-col-pair", "strand1", "strand2"],
+        Some(&sorted.stdout),
+    );
+    assert_eq!(deduped.status, 0, "{}", deduped.stderr);
+    let standalone_bins = run(
+        &["bin", "-c", cs.to_str().unwrap(), "-r", "100000"],
+        Some(&deduped.stdout),
+    );
+    assert_eq!(standalone_bins.status, 0, "{}", standalone_bins.stderr);
     for threads in ["1", "6"] {
         ok(&[
             "process",
@@ -800,6 +819,9 @@ fn process_matches_parse_sort_dedup() {
             "-c",
             cs.to_str().unwrap(),
             "--drop-sam",
+            "--extra-col-pair",
+            "strand1",
+            "strand2",
             "--threads",
             threads,
             "--output-pairs",
@@ -819,12 +841,8 @@ fn process_matches_parse_sort_dedup() {
             &std::fs::read_to_string(&stats).unwrap(),
             "hic.process.stats",
         );
-        let total: u64 = std::fs::read_to_string(&bins)
-            .unwrap()
-            .lines()
-            .map(|l| l.split('\t').nth(2).unwrap().parse::<u64>().unwrap())
-            .sum();
-        assert!(total > 0);
+        assert_matches_golden(&deduped.stdout, "hic.process.pairs");
+        assert_eq!(std::fs::read(&bins).unwrap(), standalone_bins.stdout);
     }
 }
 
