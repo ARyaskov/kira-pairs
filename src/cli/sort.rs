@@ -22,7 +22,7 @@ pub struct SortArgs {
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
     /// Extra column (name or 0-based index) used as an additional sort key
-    /// after pair_type. May be repeated.
+    /// after pair_type. Add :int to compare signed decimal integers. May be repeated.
     #[arg(long = "extra-col", value_name = "COLUMN")]
     pub extra_col: Vec<String>,
     /// Maximum number of runs merged at once.
@@ -54,11 +54,19 @@ pub fn run(a: SortArgs, ctx: &Context) -> Result<()> {
     } else if !header.is_empty() {
         header.set_field("sorted", crate::pairs::header::SORTED_VALUE);
     }
-    let extra_cols: Vec<usize> = a
-        .extra_col
-        .iter()
-        .map(|c| cols.require(c))
-        .collect::<Result<_>>()?;
+    let mut extra_cols = Vec::with_capacity(a.extra_col.len());
+    let mut integer_keys = Vec::new();
+    for spec in &a.extra_col {
+        if let Some(index) = cols.index_of(spec) {
+            extra_cols.push(index);
+        } else if let Some(name) = spec.strip_suffix(":int") {
+            let index = cols.require(name)?;
+            integer_keys.push(extra_cols.len());
+            extra_cols.push(index);
+        } else {
+            extra_cols.push(cols.require(spec)?);
+        }
+    }
     if cols.pair_type.is_none() {
         log::warn!("no pair_type column: sorting by chromosomes and positions only");
     }
@@ -67,6 +75,7 @@ pub fn run(a: SortArgs, ctx: &Context) -> Result<()> {
     cfg.compress_runs = !a.no_compress_runs;
     cfg.max_fan_in = a.max_fan_in.max(2);
     cfg.extra_cols = extra_cols;
+    cfg.integer_extra_keys = integer_keys;
     cfg.input_name = name;
     let dict = new_dict();
     let mut sorter = ExternalSorter::new(cfg, cols, Arc::clone(&dict))?;

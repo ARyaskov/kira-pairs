@@ -18,7 +18,7 @@ headers after removing each tool's own `@PG` provenance record.
 | `@PG` provenance record                    | equivalent (own ID/PN/VN) | — |
 | `#chromosomes:` after sort                 | deviates: names only, pairtools adds a stray `:` token (bug) | `edge.pairs` |
 | sort order (chrom1, chrom2, pos1, pos2, pair_type, stable) | exact | sort tests, 300k synthetic |
-| sort `--extra-col`                         | lexicographic only (pairtools: numeric for int dtypes) | unit test |
+| sort `--extra-col`                         | text by default; `COL:int` explicitly sorts signed integers in extra columns | CLI test |
 | `#sorted:` header update                   | exact for block-sorted headers; replaces an existing `none` | header test, Pairix round-trip |
 | flip                                       | exact  | `flip_matches_pairtools`, compare script |
 | dedup `--method max`                       | exact  | adversarial + synthetic |

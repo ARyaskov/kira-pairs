@@ -37,6 +37,8 @@ pub struct SortConfig {
     pub max_fan_in: usize,
     /// Extra sort columns compared after `pair_type` (0-based indices).
     pub extra_cols: Vec<usize>,
+    /// Positions in `extra_cols` whose values are compared as integers.
+    pub integer_extra_keys: Vec<usize>,
     /// Raw block size used in run files.
     pub run_block_size: usize,
     /// Input name for error messages.
@@ -53,6 +55,7 @@ impl SortConfig {
             compress_runs: true,
             max_fan_in: 64,
             extra_cols: Vec::new(),
+            integer_extra_keys: Vec::new(),
             run_block_size: DEFAULT_RUN_BLOCK,
             input_name: "-".into(),
         }
@@ -474,6 +477,7 @@ impl Drop for ExternalSorter {
 fn make_ctx(dict: &ChromDict, cfg: &SortConfig, cols: &ColumnMap) -> SortKeyContext {
     SortKeyContext::new(Arc::new(dict.ranks()), Arc::new(cfg.extra_cols.clone()))
         .with_pair_type_col(cols.pair_type)
+        .with_integer_keys(cfg.integer_extra_keys.clone())
 }
 
 /// Parse one text block into a chunk.

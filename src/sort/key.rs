@@ -118,6 +118,7 @@ pub struct SortKeyContext {
     /// Extra columns (0-based indices) compared lexicographically after
     /// `pair_type` (pairtools `--extra-col`).
     pub extra_cols: Arc<Vec<usize>>,
+    integer_keys: Arc<[usize]>,
     /// Index of the `pair_type` column (for truncated pair types).
     pub pair_type_col: Option<usize>,
 }
@@ -128,6 +129,7 @@ impl SortKeyContext {
         Self {
             ranks,
             extra_cols,
+            integer_keys: Arc::new([]),
             pair_type_col: Some(7),
         }
     }
@@ -136,6 +138,13 @@ impl SortKeyContext {
     #[must_use]
     pub fn with_pair_type_col(mut self, col: Option<usize>) -> Self {
         self.pair_type_col = col;
+        self
+    }
+
+    /// Compare the extra keys at these positions as signed integers.
+    #[must_use]
+    pub fn with_integer_keys(mut self, keys: Vec<usize>) -> Self {
+        self.integer_keys = keys.into();
         self
     }
 
@@ -197,13 +206,54 @@ impl SortKeyContext {
                 return o;
             }
         }
-        for &c in self.extra_cols.iter() {
-            let o = fa(c).cmp(fb(c));
+        for (index, &c) in self.extra_cols.iter().enumerate() {
+            let a = fa(c);
+            let b = fb(c);
+            let o = if self.integer_keys.contains(&index) {
+                cmp_integer(a, b)
+            } else {
+                a.cmp(b)
+            };
             if o != Ordering::Equal {
                 return o;
             }
         }
         a.seq.cmp(&b.seq)
+    }
+}
+
+// Normalize without parsing into a fixed-width integer. This preserves
+// ordering for long decimals and keeps equivalent spellings stable.
+fn integer(bytes: &[u8]) -> Option<(bool, &[u8])> {
+    let (negative, digits) = match bytes {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        _ => (false, bytes),
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let start = digits
+        .iter()
+        .position(|&b| b != b'0')
+        .unwrap_or(digits.len());
+    let digits = &digits[start..];
+    Some((negative && !digits.is_empty(), digits))
+}
+
+fn cmp_integer(a: &[u8], b: &[u8]) -> Ordering {
+    match (integer(a), integer(b)) {
+        (Some((neg_a, a)), Some((neg_b, b))) => neg_b.cmp(&neg_a).then_with(|| {
+            let magnitude = a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+            if neg_a {
+                magnitude.reverse()
+            } else {
+                magnitude
+            }
+        }),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.cmp(b),
     }
 }
 

@@ -96,7 +96,7 @@ samtools view -b -T hg38.fa input.cram \
 ## Commands
 
 ```
-kira-pairs sort      [INPUT] -o OUT [--extra-col COL]... [--max-fan-in N]
+kira-pairs sort      [INPUT] -o OUT [--extra-col COL[:int]]... [--max-fan-in N]
 kira-pairs flip      [INPUT] -o OUT -c chrom.sizes
 kira-pairs dedup     [INPUT] -o OUT [--output-dups F] [--output-unmapped F] [--output-stats F]
                      [--max-mismatch N] [--method max|sum] [--clustering transitive|greedy]
@@ -220,7 +220,8 @@ output carries no timestamps.
   `--readid-transform` and `--output-parsed-alignments` are not implemented
   and are rejected with an error. CRAM input is not supported.
 * `stats --filter` and by-tile duplicate stats are not implemented.
-* `sort --extra-col` compares extra columns lexicographically only.
+* `sort --extra-col COL` sorts text. Use `--extra-col COL:int` for signed decimal integers.
+  Non-integer values sort after integers, in byte order.
 * `dedup` is exact (no chunking), so on very large inputs it finds the few
   duplicate chains that pairtools' 10 000-row chunking misses (6 of 1.47 M on
   the 10 M-record benchmark); outputs are otherwise identical.
