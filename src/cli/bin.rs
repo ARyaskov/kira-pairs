@@ -7,7 +7,7 @@ use std::sync::Arc;
 use clap::Args;
 
 use crate::binning::aggregate::BinTable;
-use crate::binning::{BinConfig, BinLayout, Binner};
+use crate::binning::{BinConfig, BinLayout, Binner, check_reference};
 use crate::chroms::ChromSizes;
 use crate::cli::common::{Context, Resources, new_dict, parse_pair_types, stdio_path};
 use crate::cli::output::OutputPlan;
@@ -201,13 +201,14 @@ pub fn run(a: BinArgs, ctx: &Context) -> Result<()> {
         .iter()
         .map(|path| plan.add("--bins-out", path.as_deref(), &[]))
         .collect::<Result<Vec<_>>>()?;
-    plan.prepare()?;
     let reader = PairsReader::open_with_block_size(
         stdio_path(&a.input),
         res.io_threads,
         res.budget.block_size(res.threads),
     )?;
-    let (_header, cols, body) = reader.into_parts();
+    let (header, cols, body) = reader.into_parts();
+    check_reference(&header.chromsizes()?, &cs)?;
+    plan.prepare()?;
     let mapq_cols = match (cols.index_of("mapq1"), cols.index_of("mapq2")) {
         (Some(x), Some(y)) => Some((x, y)),
         _ => None,

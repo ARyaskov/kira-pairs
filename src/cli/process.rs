@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use clap::Args;
 
-use crate::binning::Binner;
+use crate::binning::{Binner, check_reference};
 use crate::chroms::ChromSizes;
 use crate::cli::bin::{resolve_paths, write_bins, write_table};
 use crate::cli::common::{Context, Resources, append_pg, new_dict, stdio_path};
@@ -126,7 +126,6 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
     if share.is_empty() && unmapped.is_none() && stat_id.is_none() && output_ids.is_empty() {
         return Err(KiraError::arg("nothing to do: specify at least one output"));
     }
-    plan.prepare()?;
     if a.parse.no_flip {
         log::warn!(
             "--no-flip: pairs are not upper-triangular, duplicate detection may be incomplete"
@@ -140,6 +139,10 @@ pub fn run(a: ProcessArgs, ctx: &Context) -> Result<()> {
     append_pg(parser.header_mut(), "process", ctx)?;
     let mut header = parser.header().clone();
     header.mark_sorted()?;
+    if !output_ids.is_empty() {
+        check_reference(&header.chromsizes()?, &chroms)?;
+    }
+    plan.prepare()?;
     let cols = crate::pairs::columns::ColumnMap::from_names(header.columns())?;
     let dedup_cfg = a.dedup.config(&cols, name.clone())?;
     // Sorter configuration.

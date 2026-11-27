@@ -18,6 +18,29 @@ use crate::io::temp::TempManager;
 use crate::pairs::record::PairKey;
 use aggregate::{Aggregator, BinTable};
 
+/// Validate declared reference lengths against the matrix axes.
+pub(crate) fn check_reference(reference: &ChromSizes, matrix: &ChromSizes) -> Result<()> {
+    let mut excluded = Vec::new();
+    for (name, input_len) in reference.iter() {
+        match matrix.size_of(name) {
+            Some(bin_len) if bin_len != input_len => {
+                return Err(KiraError::header(format!(
+                    "reference length mismatch for {name}: input header has {input_len} bp, chrom.sizes has {bin_len} bp"
+                )));
+            }
+            None => excluded.push(name),
+            Some(_) => {}
+        }
+    }
+    if !excluded.is_empty() {
+        log::warn!(
+            "reference contigs excluded from the matrix (absent from chrom.sizes): {}",
+            excluded.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// Binning configuration.
 #[derive(Debug, Clone)]
 pub struct BinConfig {
