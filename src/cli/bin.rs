@@ -271,6 +271,7 @@ pub fn run(a: BinArgs, ctx: &Context) -> Result<()> {
         metrics.set("records_read", records);
         metrics.set("pairs_binned", bm.accepted);
         metrics.set("pairs_rejected", bm.rejected);
+        metrics.set("pairs_out_of_range", bm.out_of_range);
         metrics.set("pairs_unknown_chrom", bm.unknown_chrom);
         metrics.set("bin_rows_written", rows_total);
         metrics.set("bytes_read", bytes_read);

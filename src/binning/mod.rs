@@ -95,7 +95,7 @@ pub struct BinMetrics {
     pub rejected: u64,
     /// Pairs on chromosomes absent from the chromosome sizes.
     pub unknown_chrom: u64,
-    /// Pairs with positions beyond the chromosome length (clamped).
+    /// Pairs skipped because a position was outside its chromosome.
     pub out_of_range: u64,
 }
 
@@ -202,39 +202,26 @@ impl Binner {
             self.metrics.unknown_chrom += 1;
             return Ok(());
         };
-        let (p1, p2) = if self.cfg.zero_based {
-            (key.pos1, key.pos2)
-        } else {
-            if key.pos1 == 0 || key.pos2 == 0 {
-                self.metrics.rejected += 1;
-                return Ok(());
-            }
-            (key.pos1 - 1, key.pos2 - 1)
+        let origin = u64::from(!self.cfg.zero_based);
+        let (Some(p1), Some(p2)) = (key.pos1.checked_sub(origin), key.pos2.checked_sub(origin))
+        else {
+            self.metrics.out_of_range += 1;
+            return Ok(());
         };
-        let mut oor = false;
+        let sizes = self.cfg.chromsizes.sizes();
+        if p1 >= sizes[c1 as usize] || p2 >= sizes[c2 as usize] {
+            self.metrics.out_of_range += 1;
+            return Ok(());
+        }
         for (li, layout) in self.layouts.iter().enumerate() {
-            let res = layout.resolution;
-            let mut local1 = p1 / res;
-            let mut local2 = p2 / res;
-            let n1 = layout.chrom_bins(c1 as usize);
-            let n2 = layout.chrom_bins(c2 as usize);
-            if local1 >= n1 {
-                local1 = n1.saturating_sub(1);
-                oor = true;
-            }
-            if local2 >= n2 {
-                local2 = n2.saturating_sub(1);
-                oor = true;
-            }
+            let local1 = p1 / layout.resolution;
+            let local2 = p2 / layout.resolution;
             let mut b1 = layout.offsets[c1 as usize] + local1;
             let mut b2 = layout.offsets[c2 as usize] + local2;
             if b1 > b2 {
                 std::mem::swap(&mut b1, &mut b2);
             }
             self.aggs[li].add(b1, b2)?;
-        }
-        if oor {
-            self.metrics.out_of_range += 1;
         }
         self.metrics.accepted += 1;
         Ok(())
@@ -248,7 +235,7 @@ impl Binner {
         }
         if self.metrics.out_of_range > 0 {
             log::warn!(
-                "{} pairs had positions beyond the chromosome length and were clamped to the last bin",
+                "{} pairs had positions outside their chromosomes and were skipped",
                 self.metrics.out_of_range
             );
         }
@@ -314,7 +301,8 @@ mod tests {
         b.observe(&key(1, 21, 2, 3, b"UR"), None).unwrap(); // rejected
         b.observe(&key(0, 0, 2, 3, b"UU"), None).unwrap(); // unmapped
         b.observe(&key(3, 1, 2, 3, b"UU"), None).unwrap(); // unknown chrom
-        b.observe(&key(1, 1, 1, 30, b"UU"), None).unwrap(); // pos beyond -> clamped (0,2)
+        b.observe(&key(1, 1, 1, 26, b"UU"), None).unwrap(); // past the end, still in the last bin
+        b.observe(&key(1, 1, 1, 25, b"UU"), None).unwrap(); // last base -> (0,2)
         let (tables, m) = b.finish().unwrap();
         assert_eq!(m.accepted, 4);
         assert_eq!(m.rejected, 2);

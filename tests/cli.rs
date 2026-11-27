@@ -609,13 +609,27 @@ fn bin_conserves_counts_and_supports_formats() {
         .lines()
         .map(|l| l.split('\t').nth(2).unwrap().parse::<u64>().unwrap())
         .sum();
+    let sizes_text = std::fs::read_to_string(&cs).unwrap();
+    let sizes: std::collections::HashMap<_, _> = sizes_text
+        .lines()
+        .map(|line| {
+            let (chrom, length) = line.split_once('\t').unwrap();
+            (chrom, length.parse::<u64>().unwrap())
+        })
+        .collect();
     let mapped = std::fs::read_to_string(&sorted)
         .unwrap()
         .lines()
         .filter(|l| !l.starts_with('#'))
         .filter(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            f[1] != "!" && f[3] != "!"
+            [(f[1], f[2]), (f[3], f[4])]
+                .into_iter()
+                .all(|(chrom, pos)| {
+                    sizes
+                        .get(chrom)
+                        .is_some_and(|&length| (1..=length).contains(&pos.parse::<u64>().unwrap()))
+                })
         })
         .count() as u64;
     assert_eq!(total, mapped);
@@ -667,6 +681,31 @@ fn bin_conserves_counts_and_supports_formats() {
             .map(|l| l.split('\t').nth(2).unwrap().parse::<u64>().unwrap())
             .sum();
         assert_eq!(s, mapped, "resolution {r}");
+    }
+}
+
+#[test]
+fn bin_skips_positions_past_a_partial_last_bin() {
+    let dir = tempfile::tempdir().unwrap();
+    let cs = dir.path().join("chrom.sizes");
+    std::fs::write(&cs, "chr1\t105\n").unwrap();
+    for (zero_based, first, last, invalid) in [(false, 1, 105, 106), (true, 0, 104, 105)] {
+        let mut args = vec!["bin", "-c", cs.to_str().unwrap(), "-r", "100", "--metrics"];
+        if zero_based {
+            args.push("--zero-based");
+        }
+        let input = format!(
+            "valid\tchr1\t{first}\tchr1\t{last}\t+\t+\tUU\ninvalid\tchr1\t{first}\tchr1\t{invalid}\t+\t+\tUU\n"
+        );
+        let output = run(&args, Some(input.as_bytes()));
+        assert_eq!(output.status, 0, "{}", output.stderr);
+        assert_eq!(output.stdout, b"0\t1\t1\n");
+        assert!(
+            output
+                .stderr
+                .lines()
+                .any(|line| line == "pairs_out_of_range\t1")
+        );
     }
 }
 
