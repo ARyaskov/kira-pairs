@@ -50,11 +50,7 @@ impl OrderedParser {
         let depth = depth.max(1);
         let (block_tx, block_rx) = bounded(depth);
         let (out_tx, out_rx) = bounded(depth);
-        let limit = threads + 2 * depth;
-        let (credit_tx, credit_rx) = bounded(limit);
-        for _ in 0..limit {
-            credit_tx.try_send(()).expect("credit channel has capacity");
-        }
+        let (credit_tx, credit_rx) = crate::io::block_credits(threads + 2 * depth);
         let error = Arc::new(Mutex::new(None));
         let bytes_read = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut handles = Vec::new();

@@ -97,35 +97,34 @@ pub fn decompress_block(
             "malformed BGZF block",
         ));
     }
-    let payload = &block[data_start..n - FOOTER_LEN];
-    out.clear();
-    out.reserve(isize);
-    scratch.reset(false);
-    loop {
-        let consumed = scratch.total_in() as usize;
-        let before = out.len();
-        let status = scratch.decompress_vec(&payload[consumed..], out, FlushDecompress::Finish)?;
-        match status {
-            flate2::Status::StreamEnd => break,
-            flate2::Status::Ok | flate2::Status::BufError => {
-                if out.len() > isize
-                    || (out.len() == before && scratch.total_in() as usize == consumed)
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "truncated or corrupt BGZF block",
-                    ));
-                }
-                out.reserve(isize.max(1024));
-            }
-        }
-    }
-    if out.len() != isize {
+    if isize > BGZF_MAX_BLOCK {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "BGZF block size mismatch",
+            "BGZF uncompressed block exceeds 64 KiB",
         ));
     }
+    if usize::from(u16::from_le_bytes([block[16], block[17]])) + 1 != n {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "BGZF compressed block size mismatch",
+        ));
+    }
+    let payload = &block[data_start..n - FOOTER_LEN];
+    // Leave one byte of headroom to distinguish an exact fit from oversize output.
+    out.clear();
+    out.resize(isize + 1, 0);
+    scratch.reset(false);
+    let status = scratch.decompress(payload, out, FlushDecompress::Finish)?;
+    if status != flate2::Status::StreamEnd
+        || scratch.total_out() as usize != isize
+        || scratch.total_in() as usize != payload.len()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "BGZF block size mismatch or truncated payload",
+        ));
+    }
+    out.truncate(isize);
     let mut crc = Crc::new();
     crc.update(out);
     if crc.sum() != crc_expected {
@@ -349,7 +348,8 @@ impl<W: Write + Send + 'static> Drop for BgzfWriter<W> {
 /// workers inflate them, and blocks are handed out in order.
 pub struct BgzfReader {
     rx: Receiver<(u64, io::Result<Vec<u8>>)>,
-    pending: BTreeMap<u64, Vec<u8>>,
+    pending: BTreeMap<u64, io::Result<Vec<u8>>>,
+    credits: Option<Sender<()>>,
     next: u64,
     current: Vec<u8>,
     pos: usize,
@@ -361,13 +361,15 @@ impl BgzfReader {
     /// Start reading BGZF data from `inner` using `threads` inflate workers.
     pub fn new<R: Read + Send + 'static>(inner: R, threads: usize) -> Self {
         let threads_n = threads.max(1);
-        let (raw_tx, raw_rx) = bounded::<(u64, io::Result<Vec<u8>>)>(threads_n * 4);
-        let (out_tx, out_rx) = bounded::<(u64, io::Result<Vec<u8>>)>(threads_n * 4);
+        let depth = threads_n * 4;
+        let (raw_tx, raw_rx) = bounded::<(u64, io::Result<Vec<u8>>)>(depth);
+        let (out_tx, out_rx) = bounded::<(u64, io::Result<Vec<u8>>)>(depth);
+        let (credit_tx, credit_rx) = super::block_credits(threads_n + 2 * depth);
         let mut handles = Vec::new();
         handles.push(std::thread::spawn(move || {
             let mut r = inner;
             let mut idx = 0u64;
-            loop {
+            while credit_rx.recv().is_ok() {
                 match read_raw_block(&mut r) {
                     Ok(Some(block)) => {
                         if raw_tx.send((idx, Ok(block))).is_err() {
@@ -404,6 +406,7 @@ impl BgzfReader {
         Self {
             rx: out_rx,
             pending: BTreeMap::new(),
+            credits: Some(credit_tx),
             next: 0,
             current: Vec::new(),
             pos: 0,
@@ -414,9 +417,20 @@ impl BgzfReader {
 
     fn fill(&mut self) -> io::Result<bool> {
         loop {
-            if let Some(b) = self.pending.remove(&self.next) {
+            if let Some(result) = self.pending.remove(&self.next) {
                 self.next += 1;
-                self.current = b;
+                self.current = match result {
+                    Ok(block) => block,
+                    Err(error) => {
+                        self.done = true;
+                        self.credits.take();
+                        self.pending.clear();
+                        return Err(error);
+                    }
+                };
+                if let Some(credits) = &self.credits {
+                    let _ = credits.try_send(());
+                }
                 self.pos = 0;
                 if self.current.is_empty() {
                     continue;
@@ -427,12 +441,8 @@ impl BgzfReader {
                 return Ok(false);
             }
             match self.rx.recv() {
-                Ok((i, Ok(b))) => {
-                    self.pending.insert(i, b);
-                }
-                Ok((_, Err(e))) => {
-                    self.done = true;
-                    return Err(e);
+                Ok((i, result)) => {
+                    self.pending.insert(i, result);
                 }
                 Err(_) => {
                     self.done = true;
@@ -444,6 +454,9 @@ impl BgzfReader {
 
 impl Read for BgzfReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         if self.pos >= self.current.len() && !self.fill()? {
             return Ok(0);
         }
@@ -459,6 +472,7 @@ impl Drop for BgzfReader {
         // Disconnect so that producer threads exit, then join them.
         let (_tx, rx) = bounded(0);
         self.rx = rx;
+        self.credits.take();
         for h in self.threads.drain(..) {
             let _ = h.join();
         }
@@ -540,6 +554,44 @@ mod tests {
         roundtrip(1, 1, 10);
         roundtrip(1, 2, 300_000);
         roundtrip(4, 4, 1_000_003);
+    }
+
+    #[test]
+    fn rejects_oversized_declared_block_before_allocating() {
+        let mut block = BGZF_EOF.to_vec();
+        let footer = block.len() - 4;
+        block[footer..].copy_from_slice(&((BGZF_MAX_BLOCK + 1) as u32).to_le_bytes());
+        let mut out = Vec::new();
+        let err = decompress_block(&block, &mut out, &mut Decompress::new(false)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(out.capacity(), 0);
+    }
+
+    #[test]
+    fn an_early_worker_error_waits_for_preceding_blocks() {
+        // Deliver block 1 before block 0 without depending on worker scheduling.
+        let (tx, rx) = bounded(2);
+        tx.send((
+            1,
+            Err(io::Error::new(io::ErrorKind::InvalidData, "bad block")),
+        ))
+        .unwrap();
+        tx.send((0, Ok(b"prefix".to_vec()))).unwrap();
+        drop(tx);
+        let mut reader = BgzfReader {
+            rx,
+            pending: BTreeMap::new(),
+            credits: None,
+            next: 0,
+            current: Vec::new(),
+            pos: 0,
+            done: false,
+            threads: Vec::new(),
+        };
+        let mut out = Vec::new();
+        let err = reader.read_to_end(&mut out).unwrap_err();
+        assert_eq!(out, b"prefix");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
