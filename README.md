@@ -81,6 +81,18 @@ kira-pairs process input.bam --chroms-path hg38.chrom.sizes \
 cooler load -f coo hg38.chrom.sizes:10000 contacts.10kb.tsv.gz contacts.10kb.cool
 ```
 
+For coordinate-sorted alignments, group records by query name before parsing.
+For CRAM, decode with the reference first:
+
+```bash
+samtools collate -Ou coordinate.bam \
+  | kira-pairs parse -c hg38.chrom.sizes -o contacts.pairs.gz
+
+samtools view -b -T hg38.fa input.cram \
+  | samtools collate -Ou - \
+  | kira-pairs parse -c hg38.chrom.sizes -o contacts.pairs.gz
+```
+
 ## Commands
 
 ```

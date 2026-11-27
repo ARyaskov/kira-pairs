@@ -27,7 +27,6 @@ log = { version = "0.4", features = ["std"] }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame", "safe-encode", "safe-decode"] }
 memchr = "2.8"
 noodles-bam = "0.95"
-noodles-bgzf = "0.51"
 noodles-sam = "0.90"
 rayon = "1.12"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }

@@ -785,6 +785,68 @@ fn parse_matches_pairtools() {
 }
 
 #[test]
+fn parse_detects_alignment_format_after_decompression() {
+    let dir = tempfile::tempdir().unwrap();
+    let sam = std::fs::read(fixture("hic.sam")).unwrap();
+    let gz = dir.path().join("alignment.gz");
+    let mut encoder = flate2::write::GzEncoder::new(
+        std::fs::File::create(&gz).unwrap(),
+        flate2::Compression::fast(),
+    );
+    encoder.write_all(&sam).unwrap();
+    encoder.finish().unwrap();
+    let bam = dir.path().join("uncompressed");
+    std::fs::write(&bam, read_gz(&fixture("hic.bam"))).unwrap();
+    let chroms = fixture("hic.chrom.sizes");
+    let parse = |path: &Path| {
+        ok(&[
+            "parse",
+            path.to_str().unwrap(),
+            "-c",
+            chroms.to_str().unwrap(),
+            "--drop-sam",
+        ])
+    };
+    assert_eq!(
+        normalise(&parse(&gz)),
+        normalise(&parse(&fixture("hic.sam")))
+    );
+    assert_eq!(
+        normalise(&parse(&bam)),
+        normalise(&parse(&fixture("hic.bam")))
+    );
+
+    let coordinate_sam =
+        String::from_utf8(sam)
+            .unwrap()
+            .replacen("SO:queryname", "SO:coordinate", 1);
+    let coordinate = dir.path().join("coordinate.sam");
+    std::fs::write(&coordinate, coordinate_sam).unwrap();
+    let result = run(
+        &[
+            "parse",
+            coordinate.to_str().unwrap(),
+            "-c",
+            chroms.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_ne!(result.status, 0);
+    assert!(
+        result.stderr.contains("samtools collate"),
+        "{}",
+        result.stderr
+    );
+    let result = run(&["parse", "-c", chroms.to_str().unwrap()], Some(b"CRAM"));
+    assert_ne!(result.status, 0);
+    assert!(
+        result.stderr.contains("CRAM input requires conversion"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn process_matches_parse_sort_dedup() {
     let bam = fixture("hic.bam");
     let cs = fixture("hic.chrom.sizes");

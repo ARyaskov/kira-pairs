@@ -467,7 +467,6 @@ dependencies = [
  "lz4_flex",
  "memchr",
  "noodles-bam",
- "noodles-bgzf",
  "noodles-sam",
  "proptest",
  "rayon",

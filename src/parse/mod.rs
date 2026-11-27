@@ -5,17 +5,15 @@ pub mod alignment;
 pub mod hic;
 
 use std::io::{self, BufReader, Read, Write};
-use std::num::NonZero;
 use std::path::Path;
 use std::sync::Arc;
 
 use noodles_bam as bam;
-use noodles_bgzf as bgzf;
 use noodles_sam as sam;
 
 use crate::chroms::{ChromDict, ChromOrder, ChromSizes, UNMAPPED_CHROM};
 use crate::error::{KiraError, Location, Result};
-use crate::io::compression::{Compression, open_input};
+use crate::io::compression::open_input;
 use crate::pairs::header::Header;
 use crate::pairs::record::{PAIR_TYPE_INLINE, PairKey};
 use crate::stats::StatsAccumulator;
@@ -139,12 +137,14 @@ impl ParseConfig {
     }
 }
 
+type AlignmentReader = BufReader<Box<dyn Read + Send>>;
+
 /// Alignment input (BAM or SAM text).
 pub enum AlignmentSource {
-    /// BAM via a multithreaded BGZF reader.
-    Bam(bam::io::Reader<bgzf::io::MultithreadedReader<Box<dyn Read + Send>>>),
+    /// Binary alignments from a decoded input stream.
+    Bam(bam::io::Reader<AlignmentReader>),
     /// SAM text.
-    Sam(sam::io::Reader<BufReader<Box<dyn Read + Send>>>),
+    Sam(sam::io::Reader<AlignmentReader>),
 }
 
 /// Open a SAM/BAM input and read its header.
@@ -152,57 +152,58 @@ pub fn open_alignments(
     path: Option<&Path>,
     io_threads: usize,
 ) -> Result<(AlignmentSource, sam::Header, String)> {
-    let src = open_input_raw(path)?;
-    let name = src.0;
-    let compression = src.1;
-    let raw = src.2;
-    match compression {
-        Compression::Bgzf | Compression::Gzip => {
-            let workers = NonZero::new(io_threads.max(1)).unwrap_or(NonZero::<usize>::MIN);
-            let inner = bgzf::io::MultithreadedReader::with_worker_count(workers, raw);
-            let mut reader = bam::io::Reader::from(inner);
-            let header = reader.read_header().map_err(|e| KiraError::Alignment {
-                message: format!("cannot read BAM header: {e}"),
-                location: Location::file(&name),
-            })?;
-            Ok((AlignmentSource::Bam(reader), header, name))
-        }
-        _ => {
-            let mut reader = sam::io::Reader::new(BufReader::with_capacity(1 << 20, raw));
-            let header = reader.read_header().map_err(|e| KiraError::Alignment {
-                message: format!("cannot read SAM header: {e}"),
-                location: Location::file(&name),
-            })?;
-            Ok((AlignmentSource::Sam(reader), header, name))
-        }
-    }
-}
-
-fn open_input_raw(path: Option<&Path>) -> Result<(String, Compression, Box<dyn Read + Send>)> {
-    // We need the raw (still compressed) stream for BAM, so peek ourselves.
-    let (name, mut raw): (String, Box<dyn Read + Send>) = match path {
-        None => ("-".into(), Box::new(io::stdin())),
-        Some(p) if p.as_os_str() == "-" => ("-".into(), Box::new(io::stdin())),
-        Some(p) => {
-            let f = std::fs::File::open(p).map_err(|e| KiraError::io(p, e))?;
-            (p.display().to_string(), Box::new(f))
-        }
-    };
-    let mut head = vec![0u8; 18];
+    use sam::header::record::value::map::header::{group_order, sort_order, tag};
+    let input = open_input(path, io_threads)?;
+    let name = input.name;
+    let mut raw = input.reader;
+    let mut magic = [0; 4];
     let mut n = 0;
-    while n < head.len() {
-        match raw.read(&mut head[n..]) {
+    while n < magic.len() {
+        match raw.read(&mut magic[n..]) {
             Ok(0) => break,
             Ok(k) => n += k,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(KiraError::io(Path::new(&name), e)),
         }
     }
-    head.truncate(n);
-    let compression = Compression::detect(&head);
-    let chained: Box<dyn Read + Send> = Box::new(io::Cursor::new(head).chain(raw));
-    let _ = open_input; // plain-text SAM could also be lz4; not supported for alignments
-    Ok((name, compression, chained))
+    let error = |message| KiraError::Alignment {
+        message,
+        location: Location::file(&name),
+    };
+    if n == 4 && &magic == b"CRAM" {
+        return Err(error(
+            "CRAM input requires conversion with samtools; supply the CRAM reference when required"
+                .into(),
+        ));
+    }
+    let decoded: Box<dyn Read + Send> = Box::new(io::Cursor::new(magic).take(n as u64).chain(raw));
+    let replay = BufReader::with_capacity(1 << 20, decoded);
+    let (source, header) = if n == 4 && &magic == b"BAM\x01" {
+        let mut reader = bam::io::Reader::from(replay);
+        let header = reader
+            .read_header()
+            .map_err(|e| error(format!("cannot read BAM header: {e}")))?;
+        (AlignmentSource::Bam(reader), header)
+    } else {
+        let mut reader = sam::io::Reader::new(replay);
+        let header = reader
+            .read_header()
+            .map_err(|e| error(format!("cannot read SAM header: {e}")))?;
+        (AlignmentSource::Sam(reader), header)
+    };
+    if let Some(hd) = header.header() {
+        let fields = hd.other_fields();
+        let sorted_by_coordinate = fields
+            .get(&tag::SORT_ORDER)
+            .is_some_and(|value| value.as_slice() == sort_order::COORDINATE);
+        let grouped_by_query = fields
+            .get(&tag::GROUP_ORDER)
+            .is_some_and(|value| value.as_slice() == group_order::QUERY);
+        if sorted_by_coordinate && !grouped_by_query {
+            return Err(error("input declares coordinate sorting; group alignments by QNAME with samtools collate before parsing".into()));
+        }
+    }
+    Ok((source, header, name))
 }
 
 /// The Hi-C parser state.
@@ -610,70 +611,71 @@ fn push_extra_column(
 pub fn drive<F>(
     source: AlignmentSource,
     parser: &mut HicParser,
-    mut stats: Option<&mut StatsAccumulator>,
+    stats: Option<&mut StatsAccumulator>,
     name: &str,
-    mut sink: F,
+    sink: F,
 ) -> Result<()>
 where
     F: FnMut(&PairKey, &[u8]) -> Result<()>,
 {
     match source {
-        AlignmentSource::Bam(mut reader) => {
-            let mut group: Vec<bam::Record> = Vec::new();
-            let mut spare = bam::Record::default();
-            let mut current: Vec<u8> = Vec::new();
-            let mut n = 0u64;
-            loop {
-                let got = reader
-                    .read_record(&mut spare)
-                    .map_err(|e| KiraError::Alignment {
-                        message: format!("corrupt BAM record: {e}"),
-                        location: Location::file(name).at_line(n + 1),
-                    })?;
-                if got == 0 {
-                    break;
-                }
-                n += 1;
-                let qname = spare.name().map(|s| s.to_vec()).unwrap_or_default();
-                if !group.is_empty() && qname != current {
-                    parser.parse_group(&current, &mut group, &mut sink, stats.as_deref_mut())?;
-                    group.clear();
-                }
-                current = qname;
-                group.push(std::mem::take(&mut spare));
-            }
-            if !group.is_empty() {
-                parser.parse_group(&current, &mut group, &mut sink, stats)?;
-            }
+        AlignmentSource::Bam(mut reader) => drive_records(
+            |record: &mut bam::Record| reader.read_record(record),
+            parser,
+            stats,
+            name,
+            "BAM",
+            sink,
+        ),
+        AlignmentSource::Sam(mut reader) => drive_records(
+            |record: &mut sam::Record| reader.read_record(record),
+            parser,
+            stats,
+            name,
+            "SAM",
+            sink,
+        ),
+    }
+}
+
+fn drive_records<R, F>(
+    mut read: impl FnMut(&mut R) -> io::Result<usize>,
+    parser: &mut HicParser,
+    mut stats: Option<&mut StatsAccumulator>,
+    name: &str,
+    format: &str,
+    mut sink: F,
+) -> Result<()>
+where
+    R: sam::alignment::Record + Default,
+    F: FnMut(&PairKey, &[u8]) -> Result<()>,
+{
+    let mut group = Vec::new();
+    let mut spare = R::default();
+    let mut current = Vec::new();
+    let mut n = 0;
+    loop {
+        let got = read(&mut spare).map_err(|e| KiraError::Alignment {
+            message: format!("invalid {format} record: {e}"),
+            location: Location::file(name).at_line(n + 1),
+        })?;
+        if got == 0 {
+            break;
         }
-        AlignmentSource::Sam(mut reader) => {
-            let mut group: Vec<sam::Record> = Vec::new();
-            let mut spare = sam::Record::default();
-            let mut current: Vec<u8> = Vec::new();
-            let mut n = 0u64;
-            loop {
-                let got = reader
-                    .read_record(&mut spare)
-                    .map_err(|e| KiraError::Alignment {
-                        message: format!("malformed SAM record: {e}"),
-                        location: Location::file(name).at_line(n + 1),
-                    })?;
-                if got == 0 {
-                    break;
-                }
-                n += 1;
-                let qname = spare.name().map(|s| s.to_vec()).unwrap_or_default();
-                if !group.is_empty() && qname != current {
-                    parser.parse_group(&current, &mut group, &mut sink, stats.as_deref_mut())?;
-                    group.clear();
-                }
-                current = qname;
-                group.push(std::mem::take(&mut spare));
-            }
+        n += 1;
+        let qname = spare.name().map_or(&[][..], |name| name.as_ref());
+        if group.is_empty() || qname != current {
             if !group.is_empty() {
-                parser.parse_group(&current, &mut group, &mut sink, stats)?;
+                parser.parse_group(&current, &mut group, &mut sink, stats.as_deref_mut())?;
+                group.clear();
             }
+            current.clear();
+            current.extend_from_slice(qname);
         }
+        group.push(std::mem::take(&mut spare));
+    }
+    if !group.is_empty() {
+        parser.parse_group(&current, &mut group, &mut sink, stats)?;
     }
     Ok(())
 }
