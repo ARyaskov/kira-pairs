@@ -91,8 +91,8 @@ jobs:
         run: python3 scripts/compare_pairtools.py --kira ./target/release/kira-pairs --pairtools "$HOME/ptenv/bin/pairtools" --quick
       - name: Install Cooler and Pairix
         env:
-          # Pairix's published C source uses conversions accepted by older GCC.
-          CFLAGS: "-Wno-error=incompatible-pointer-types -Wno-error=int-conversion"
+          # Pairix relies on GNU inline linkage and legacy pointer conversions.
+          CFLAGS: "-fgnu89-inline -Wno-error=incompatible-pointer-types -Wno-error=int-conversion"
         run: python3 -m pip install "cooler==0.10.4" "pypairix==0.3.8" "pandas<3"
       - name: Downstream format round-trips
         run: python3 scripts/check_interop.py --kira ./target/release/kira-pairs
