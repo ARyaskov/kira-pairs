@@ -424,17 +424,39 @@ pub fn parse_yaml_filter(
     name: &str,
     selected: Option<&str>,
 ) -> Result<(String, StatsSnapshot)> {
-    use serde_yaml_ng::Value as Yaml;
+    use saphyr::{Yaml, YamlLoader};
+    use saphyr_parser::Parser;
+
     let error = |message| KiraError::format(message, crate::error::Location::file(name));
-    let doc: Yaml =
-        serde_yaml_ng::from_str(text).map_err(|e| error(format!("invalid YAML stats: {e}")))?;
+    let mut loader = YamlLoader::<Yaml<'_>>::default();
+    // Keep decimal counts as text until they can be parsed as u64.
+    loader.early_parse(false);
+    Parser::new_from_str(text)
+        .load(&mut loader, true)
+        .map_err(|e| error(format!("invalid YAML stats: {e}")))?;
+    if let Some(e) = loader.error() {
+        return Err(error(format!("invalid YAML stats: {e}")));
+    }
+    let documents = loader.into_documents();
+    let doc = match documents.as_slice() {
+        [doc] => doc,
+        [] => return Err(error("empty YAML stats".into())),
+        _ => return Err(error("YAML stats must contain one document".into())),
+    };
     let mapping = doc
         .as_mapping()
         .ok_or_else(|| error("YAML stats must be a mapping".into()))?;
+    let mut names = std::collections::HashSet::new();
+    for key in mapping.keys().filter_map(yaml_text) {
+        if !names.insert(key) {
+            return Err(error(format!("duplicate YAML stats filter {key:?}")));
+        }
+    }
     let (key, filter) = match selected {
         Some(key) => {
             let filter = mapping
-                .get(key)
+                .iter()
+                .find_map(|(name, value)| (yaml_text(name) == Some(key)).then_some(value))
                 .ok_or_else(|| error(format!("YAML stats have no filter {key:?}")))?;
             (key, filter)
         }
@@ -444,14 +466,13 @@ pub fn parse_yaml_filter(
                 .next()
                 .ok_or_else(|| error("empty YAML stats".into()))?;
             if filters.next().is_some() {
-                let names = mapping.keys().filter_map(Yaml::as_str).collect::<Vec<_>>();
+                let names = mapping.keys().filter_map(yaml_text).collect::<Vec<_>>();
                 return Err(error(format!(
                     "YAML stats contain multiple filters ({}); select one with --merge-filter",
                     names.join(", ")
                 )));
             }
-            let key = key
-                .as_str()
+            let key = yaml_text(key)
                 .ok_or_else(|| error("YAML stats filter names must be strings".into()))?;
             (key, filter)
         }
@@ -478,27 +499,27 @@ pub fn parse_yaml_filter(
     Ok((key.to_owned(), snapshot_from_flat(&flat, name)?))
 }
 
-fn flatten_yaml(v: &serde_yaml_ng::Value, prefix: String, out: &mut Vec<(String, String)>) {
-    match v {
-        serde_yaml_ng::Value::Mapping(m) => {
-            for (k, v) in m {
-                let ks = match k {
-                    serde_yaml_ng::Value::String(s) => s.clone(),
-                    serde_yaml_ng::Value::Number(n) => n.to_string(),
-                    other => format!("{other:?}"),
-                };
-                let p = if prefix.is_empty() {
-                    ks
+fn yaml_text<'a, 'input>(node: &'a saphyr::Yaml<'input>) -> Option<&'a str> {
+    match node {
+        saphyr::Yaml::Representation(text, _, _) => Some(text),
+        _ => None,
+    }
+}
+
+fn flatten_yaml(node: &saphyr::Yaml<'_>, prefix: String, out: &mut Vec<(String, String)>) {
+    if let Some(mapping) = node.as_mapping() {
+        for (key, value) in mapping {
+            if let Some(key) = yaml_text(key) {
+                let path = if prefix.is_empty() {
+                    key.to_owned()
                 } else {
-                    format!("{prefix}/{ks}")
+                    format!("{prefix}/{key}")
                 };
-                flatten_yaml(v, p, out);
+                flatten_yaml(value, path, out);
             }
         }
-        serde_yaml_ng::Value::Number(n) => out.push((prefix, n.to_string())),
-        serde_yaml_ng::Value::String(s) => out.push((prefix, s.clone())),
-        serde_yaml_ng::Value::Bool(b) => out.push((prefix, b.to_string())),
-        _ => {}
+    } else if let Some(text) = yaml_text(node) {
+        out.push((prefix, text.to_owned()));
     }
 }
 
@@ -636,6 +657,21 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!(v["no_filter"]["total"], 10);
         assert_eq!(v["no_filter"]["chrom_freq"]["chr1/chr2"], 2);
+    }
+
+    #[test]
+    fn yaml_preserves_unsigned_counts_above_i64() {
+        let mut snapshot = StatsSnapshot::empty(crate::stats::DistBins::default());
+        snapshot.total = u64::MAX - 1;
+        let yaml = render(&snapshot, StatsFormat::Yaml);
+        assert_eq!(parse_yaml(&yaml, "stats").unwrap().total, u64::MAX - 1);
+    }
+
+    #[test]
+    fn yaml_rejects_duplicate_filter_names_with_different_styles() {
+        let yaml = "strict:\n  total: 1\n'strict':\n  total: 2\n";
+        let error = parse_yaml_filter(yaml, "stats", Some("strict")).unwrap_err();
+        assert!(error.to_string().contains("duplicate YAML stats filter"));
     }
 
     #[test]

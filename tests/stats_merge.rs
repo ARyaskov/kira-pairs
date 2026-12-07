@@ -40,9 +40,14 @@ fn yaml_merge_requires_and_preserves_an_explicit_filter() {
         "{}",
         String::from_utf8_lossy(&selected.stderr)
     );
-    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&selected.stdout).unwrap();
-    assert_eq!(yaml.as_mapping().unwrap().len(), 1);
-    assert_eq!(yaml["strict"]["total"].as_u64(), Some(5));
+    let (name, stats) = kira_pairs::stats::format::parse_yaml_filter(
+        std::str::from_utf8(&selected.stdout).unwrap(),
+        "merged output",
+        None,
+    )
+    .unwrap();
+    assert_eq!(name, "strict");
+    assert_eq!(stats.total, 5);
 }
 
 #[test]

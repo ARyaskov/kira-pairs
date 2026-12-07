@@ -509,33 +509,24 @@ fn stats_matches_pairtools_and_merges() {
         "--yaml",
         golden("small.sorted.pairs").to_str().unwrap(),
     ]);
-    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&yaml).unwrap();
-    let expected: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(golden("small.stats.yaml")).unwrap())
-            .unwrap();
-    assert_eq!(parsed["no_filter"]["total"], expected["no_filter"]["total"]);
-    assert_eq!(
-        parsed["no_filter"]["chrom_freq"],
-        expected["no_filter"]["chrom_freq"]
-    );
-    assert_eq!(
-        parsed["no_filter"]["dist_freq"],
-        expected["no_filter"]["dist_freq"]
-    );
-    assert_eq!(
-        parsed["no_filter"]["pair_types"],
-        expected["no_filter"]["pair_types"]
-    );
+    let parse_yaml = kira_pairs::stats::format::parse_yaml;
+    let parsed = parse_yaml(std::str::from_utf8(&yaml).unwrap(), "actual").unwrap();
+    let expected = parse_yaml(
+        &std::fs::read_to_string(golden("small.stats.yaml")).unwrap(),
+        "pairtools golden",
+    )
+    .unwrap();
+    assert_eq!(parsed.total, expected.total);
+    assert_eq!(parsed.chrom_freq, expected.chrom_freq);
+    assert_eq!(parsed.dist_freq, expected.dist_freq);
+    assert_eq!(parsed.pair_types, expected.pair_types);
     let json = ok(&[
         "stats",
         "--json",
         golden("small.sorted.pairs").to_str().unwrap(),
     ]);
     let j: serde_json::Value = serde_json::from_slice(&json).unwrap();
-    assert_eq!(
-        j["no_filter"]["total"],
-        expected["no_filter"]["total"].as_u64().unwrap()
-    );
+    assert_eq!(j["no_filter"]["total"], expected.total);
     // merge: two copies double every counter
     let merged = ok(&[
         "stats",
