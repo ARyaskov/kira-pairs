@@ -497,7 +497,6 @@ dependencies = [
  "regex",
  "saphyr",
  "saphyr-parser",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror",
