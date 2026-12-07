@@ -16,12 +16,12 @@ kira-pairs is an independent project. It is not an official Open2C or 4DN tool.
 
 ## Status
 
-Version 0.1.0. See [docs/PAIRTOOLS_COMPATIBILITY.md](docs/PAIRTOOLS_COMPATIBILITY.md)
+Version 0.2.0. See [docs/PAIRTOOLS_COMPATIBILITY.md](docs/PAIRTOOLS_COMPATIBILITY.md)
 for the feature-by-feature compatibility matrix (every "exact" claim is backed
 by an automated differential test against pairtools 1.1.3) and
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for measured performance.
 
-Implemented in v0.1: `sort`, `flip`, `dedup`, `stats`, `select`, `bin`,
+Implemented commands: `sort`, `flip`, `dedup`, `stats`, `select`, `bin`,
 `parse` (standard paired-end Hi-C), `process` (fused pipeline), `generate`
 (synthetic data). Not implemented: `parse2`, `phase`, `restrict`,
 `filterbycov`, `scaling`, `sample`, `split`, `merge`, `header`, `markasdup`,
@@ -226,7 +226,7 @@ data regardless of `--threads`, chunk boundaries or scheduling. Sort ties keep
 input order, merges are exact, and stats are accumulated in input order. BGZF
 output carries no timestamps.
 
-## Limitations (v0.1)
+## Limitations
 
 * `parse` covers the standard paired-end case only: `--walks-policy all`
   (complex walks), `parse2`, `--add-columns mismatches`,
