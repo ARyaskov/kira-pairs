@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crates-io-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish to crates.io
+    needs: check
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag and package
+        id: package
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH"
+          version="$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "kira-pairs") | .version')"
+          [[ "$RELEASE_TAG" == "v$version" ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cargo package --locked --all-features
+        shell: bash
+      - name: Check for an existing publication
+        id: registry
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --retry 3 \
+            https://index.crates.io/ki/ra/kira-pairs > "$RUNNER_TEMP/kira-pairs-index"
+          if jq -es --arg version "$VERSION" 'any(.[]; .vers == $version)' "$RUNNER_TEMP/kira-pairs-index"; then
+            curl --fail --silent --show-error --retry 3 \
+              "https://static.crates.io/crates/kira-pairs/kira-pairs-$VERSION.crate" > "$RUNNER_TEMP/published.crate"
+            checksum="$(jq -er --arg version "$VERSION" 'select(.vers == $version) | .cksum' "$RUNNER_TEMP/kira-pairs-index")"
+            printf '%s  %s\n' "$checksum" "$RUNNER_TEMP/published.crate" | sha256sum --check
+            tar -xOzf "$RUNNER_TEMP/published.crate" "kira-pairs-$VERSION/.cargo_vcs_info.json" |
+              jq -e --arg sha "$(git rev-parse HEAD)" '.git.sha1 == $sha' > /dev/null
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: rust-lang/crates-io-auth-action@v1.0.6
+        id: auth
+        if: steps.registry.outputs.published == 'false'
+      - name: Upload the verified package
+        if: steps.registry.outputs.published == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --all-features --no-verify
+
+  github-release:
+    name: Create GitHub release from tag
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$RELEASE_REPOSITORY" --verify-tag --generate-notes
+          fi
